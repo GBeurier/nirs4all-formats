@@ -390,11 +390,8 @@ async function enviMissingPlotFlow() {
   await page.setInputFiles("#file", [`${scene}.img`, `${scene}.hdr`]);
   await page.waitForSelector("#plot-groups figure.n4q-explorer");
   const table = page.locator("#plot-groups figure.n4q-explorer table");
-  await page.getByText("Spectrum values by band", { exact: true }).click();
-  const bandInput = page.locator('#plot-groups details.n4q-datatable input[type="number"]');
-  if (!(await table.locator("caption").textContent()).includes("710 nm")) await bandInput.fill("2");
   assert((await table.locator("caption").textContent()).includes("710 nm"), "expected the band with the ignored voxel");
-  const pixel = table.getByRole("row", { name: /pixel_y1_x2/ });
+  const pixel = table.locator("tbody tr").filter({ hasText: "pixel_y1_x2" });
   assert((await pixel.textContent()).includes("not available"), "the ignored voxel appeared as a measurement in the chart");
   assert(!(await table.textContent()).includes("-9999"), "vendor sentinel leaked into plotted values");
   await page.close();
