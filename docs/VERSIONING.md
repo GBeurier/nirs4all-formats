@@ -20,6 +20,29 @@ every build of `nirs4all-formats-capi`.
 The normalized record schema also carries a schema version so serialized
 goldens and cached outputs can be migrated intentionally.
 
+## Open decisions before 1.0
+
+### Extending the public Rust API
+
+A caller can construct `ReadOptions` with a struct literal that names every
+field, or match every `SignalType` variant without a wildcard. Adding an
+optional read setting or a signal type for a new instrument can therefore
+break existing client code at compile time. Before freezing the API, define
+how callers should construct options and handle future variants. Verify that
+a downstream crate following that pattern still compiles after adding a field
+or a variant.
+
+### Reading windows from large ENVI cubes
+
+The ENVI Standard path reader decodes only the requested voxels, but loads
+the entire source file into memory and hashes it for provenance. A small
+output window can therefore require more RAM than is available. For 1.0,
+decide whether the supported scope is files that fit in memory or also
+includes small windows from larger files. The first choice needs an explicit
+limit in the public API guide. The second needs bounded-memory reads and a
+test that recovers the expected window and full-source hash under a memory
+budget smaller than the file. See the [ENVI measurements](formats/envi-sli.md#path-read-performance).
+
 ## Cross-repository version constraints
 
 nirs4all packages from different repositories accept every patch of one tested
