@@ -1,6 +1,6 @@
 # Contributing to nirs4all-formats
 
-For an agent-assisted contribution, ask the agent to read the [coding agent instructions](AGENT_OPERATIONS.md).
+For an agent-assisted contribution, see [Coding agent instructions](AGENT_OPERATIONS.md).
 
 ## Submit a format for reverse engineering
 

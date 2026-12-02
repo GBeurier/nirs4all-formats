@@ -43,7 +43,7 @@ decoding.
 - [Supported-format catalogue](docs/SUPPORTED_FORMATS.md) and per-format evidence
 - [Record contract](docs/DATA_MODEL.md), [API and error matrix](docs/API_MATRIX.md) and [exports](docs/EXPORTS.md)
 - [Python](docs/bindings/python.md), [R](docs/bindings/r.md), [WebAssembly](docs/bindings/wasm.md), [C](docs/bindings/capi.md), [Java](docs/bindings/java.md), [C#](docs/bindings/csharp.md), [Julia](docs/bindings/julia.md) and [Docker](docs/DOCKER.md)
-- [Contributor guide](CONTRIBUTING.md), [conformance](docs/CONFORMANCE.md) and [release procedure](docs/RELEASE.md)
+- [Contributor guide](CONTRIBUTING.md), [Coding agent instructions](AGENT_OPERATIONS.md), [conformance](docs/CONFORMANCE.md) and [release procedure](docs/RELEASE.md)
 
 ## License
 

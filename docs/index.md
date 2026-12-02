@@ -120,6 +120,7 @@ formats/witec-wip
 :caption: Contributing and maintenance
 :maxdepth: 1
 
+Coding agent instructions <https://github.com/GBeurier/nirs4all-formats/blob/main/AGENT_OPERATIONS.md>
 Contributor guide <https://github.com/GBeurier/nirs4all-formats/blob/main/CONTRIBUTING.md>
 maintenance/quality_gates
 ```
