@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use nirs4all_formats_core::{
@@ -252,7 +253,7 @@ fn read_inner(
 
     let data_type = parse_usize(&header, "data type")?;
     let byte_order = parse_usize(&header, "byte order")?;
-    let header_offset = parse_header_offset(&header)?;
+    let header_offset: usize = parse_header_offset(&header)?;
     let (data_bytes, data_display_path) = load_data_payload(
         name,
         primary_bytes,
@@ -414,8 +415,9 @@ fn binary_relative_path(
             return Ok(candidate);
         }
     }
+    let base = primary_name.parent().unwrap_or_else(|| Path::new(""));
     Err(Error::UnsupportedSidecar {
-        path: primary_name.to_path_buf(),
+        path: base.join(primary_rel),
         reason: format!(
             "missing ENVI binary (expected one of: {})",
             fallback_extensions.join(", ")
@@ -481,18 +483,22 @@ fn header_value<'a>(header: &'a BTreeMap<String, String>, key: &str) -> Option<&
 }
 
 fn parse_usize(header: &BTreeMap<String, String>, key: &str) -> Result<usize> {
+    parse_integer(header, key)
+}
+
+fn parse_integer<T: FromStr>(header: &BTreeMap<String, String>, key: &str) -> Result<T> {
     let value = header_value(header, key)
         .ok_or_else(|| Error::InvalidRecord(format!("ENVI header missing {key}")))?;
     value
         .trim()
-        .parse::<usize>()
+        .parse()
         .map_err(|_| Error::InvalidRecord(format!("invalid ENVI {key}: {value}")))
 }
 
-fn parse_header_offset(header: &BTreeMap<String, String>) -> Result<usize> {
+fn parse_header_offset<T: FromStr + Default>(header: &BTreeMap<String, String>) -> Result<T> {
     match header_value(header, "header offset") {
-        Some(_) => parse_usize(header, "header offset"),
-        None => Ok(0),
+        Some(_) => parse_integer(header, "header offset"),
+        None => Ok(T::default()),
     }
 }
 
@@ -535,19 +541,18 @@ fn numeric_decoder(data_type: usize, byte_order: usize) -> Result<(usize, EnviDe
     Ok(decoder)
 }
 
-fn numeric_payload_len(payload: &[u8], width: usize) -> Result<usize> {
-    if !payload.len().is_multiple_of(width) {
+fn numeric_payload_len(payload_len: u64, width: usize) -> Result<u64> {
+    if !payload_len.is_multiple_of(width as u64) {
         return Err(Error::InvalidRecord(format!(
-            "ENVI payload length {} is not aligned to {width}-byte values",
-            payload.len()
+            "ENVI payload length {payload_len} is not aligned to {width}-byte values"
         )));
     }
-    Ok(payload.len() / width)
+    Ok(payload_len / width as u64)
 }
 
 fn decode_numeric_payload(payload: &[u8], data_type: usize, byte_order: usize) -> Result<Vec<f64>> {
     let (width, decode) = numeric_decoder(data_type, byte_order)?;
-    numeric_payload_len(payload, width)?;
+    numeric_payload_len(payload.len() as u64, width)?;
     Ok(payload.chunks_exact(width).map(decode).collect())
 }
 
@@ -621,7 +626,7 @@ fn read_standard_cube(
     header: &BTreeMap<String, String>,
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
-    let layout = CubeLayout::from_header(header)?;
+    let layout = CubeLayout::from_header(header, CubeAddressSpace::InMemory)?;
     let (data_bytes, data_display_path) = load_data_payload(
         primary_name,
         primary_bytes,
@@ -634,8 +639,8 @@ fn read_standard_cube(
     let data_source = SourceFile::from_bytes(&data_display_path, &data_bytes, "binary");
     let cube = StandardCube::new(header, layout, data_bytes.len() as u64)?;
     let value_at = |row, col, band| {
-        let index = cube.layout.byte_index(row, col, band) as usize;
-        cube.decode_value(&data_bytes[index..index + cube.layout.width])
+        let index = cube.byte_index(row, col, band) as usize;
+        cube.decode_value(&data_bytes[index..index + cube.width])
     };
 
     let CubeLayout { samples, lines, bands, .. } = cube.layout;
@@ -690,6 +695,14 @@ impl Interleave {
     }
 }
 
+// The bytes API keeps its original usize admission. Seekable inputs can
+// address files larger than host memory while individual windows still fit usize.
+#[derive(Clone, Copy)]
+enum CubeAddressSpace {
+    InMemory,
+    Seekable,
+}
+
 struct CubeLayout {
     samples: usize,
     lines: usize,
@@ -698,12 +711,11 @@ struct CubeLayout {
     data_type: usize,
     byte_order: usize,
     header_offset: u64,
-    width: usize,
-    decode: EnviDecode,
+    address_space: CubeAddressSpace,
 }
 
 impl CubeLayout {
-    fn from_header(header: &BTreeMap<String, String>) -> Result<Self> {
+    fn from_header(header: &BTreeMap<String, String>, address_space: CubeAddressSpace) -> Result<Self> {
         let samples = parse_usize(header, "samples")?;
         let lines = parse_usize(header, "lines")?;
         let bands = parse_usize(header, "bands")?;
@@ -722,14 +734,10 @@ impl CubeLayout {
         };
         let data_type = parse_usize(header, "data type")?;
         let byte_order = parse_usize(header, "byte order")?;
-        let header_offset = header_value(header, "header offset")
-            .unwrap_or("0")
-            .parse::<u64>()
-            .map_err(|_| Error::InvalidRecord(format!(
-                "invalid ENVI header offset: {}",
-                header_value(header, "header offset").unwrap_or_default()
-            )))?;
-        let (width, decode) = numeric_decoder(data_type, byte_order)?;
+        let header_offset = match address_space {
+            CubeAddressSpace::InMemory => parse_header_offset::<usize>(header)? as u64,
+            CubeAddressSpace::Seekable => parse_header_offset::<u64>(header)?,
+        };
         Ok(Self {
             samples,
             lines,
@@ -738,50 +746,28 @@ impl CubeLayout {
             data_type,
             byte_order,
             header_offset,
-            width,
-            decode,
+            address_space,
         })
     }
 
-    fn byte_index(&self, row: usize, col: usize, band: usize) -> u64 {
-        let (samples, lines, bands) = (self.samples as u64, self.lines as u64, self.bands as u64);
-        let (row, col, band) = (row as u64, col as u64, band as u64);
-        let index = match self.interleave {
-            Interleave::Bsq => (band * lines + row) * samples + col,
-            Interleave::Bil => (row * bands + band) * samples + col,
-            Interleave::Bip => (row * samples + col) * bands + band,
+    fn expected_values(&self) -> Result<u64> {
+        let max_values = match self.address_space {
+            CubeAddressSpace::InMemory => usize::MAX as u64,
+            CubeAddressSpace::Seekable => u64::MAX,
         };
-        self.header_offset + index * self.width as u64
-    }
-
-    fn trailing_values(&self, binary_len: u64) -> Result<u64> {
-        let payload_len = binary_len.checked_sub(self.header_offset).ok_or_else(|| {
-            Error::InvalidRecord(format!(
-                "ENVI Standard header offset {} exceeds payload length {binary_len}",
-                self.header_offset
-            ))
-        })?;
-        let width = self.width as u64;
-        if !payload_len.is_multiple_of(width) {
-            return Err(Error::InvalidRecord(format!(
-                "ENVI payload length {payload_len} is not aligned to {width}-byte values"
-            )));
-        }
-        let expected_values = (self.samples as u64)
-            .checked_mul(self.lines as u64)
-            .and_then(|value| value.checked_mul(self.bands as u64))
-            .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))?;
-        let available_values = payload_len / width;
-        available_values.checked_sub(expected_values).ok_or_else(|| {
-            Error::InvalidRecord(format!(
-                "ENVI Standard payload has {available_values} values; expected {expected_values}"
-            ))
-        })
+        [self.samples, self.lines, self.bands]
+            .into_iter()
+            .try_fold(1_u64, |values, extent| {
+                values.checked_mul(extent as u64).filter(|&value| value <= max_values)
+            })
+            .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))
     }
 }
 
 struct StandardCube {
     layout: CubeLayout,
+    width: usize,
+    decode: EnviDecode,
     axis_values: Vec<f64>,
     axis_unit: String,
     axis_kind: AxisKind,
@@ -794,8 +780,21 @@ struct StandardCube {
 impl StandardCube {
     fn new(header: &BTreeMap<String, String>, layout: CubeLayout, binary_len: u64) -> Result<Self> {
         let CubeLayout { samples, lines, bands, data_type, byte_order, .. } = layout;
+        let payload_len = binary_len.checked_sub(layout.header_offset).ok_or_else(|| {
+            Error::InvalidRecord(format!(
+                "ENVI Standard header offset {} exceeds payload length {binary_len}",
+                layout.header_offset
+            ))
+        })?;
+        let expected_values = layout.expected_values()?;
+        let (width, decode) = numeric_decoder(data_type, byte_order)?;
+        let available_values = numeric_payload_len(payload_len, width)?;
+        let trailing = available_values.checked_sub(expected_values).ok_or_else(|| {
+            Error::InvalidRecord(format!(
+                "ENVI Standard payload has {available_values} values; expected {expected_values}"
+            ))
+        })?;
         let mut warnings = Vec::new();
-        let trailing = layout.trailing_values(binary_len)?;
         if trailing > 0 {
             warnings.push(format!("envi_standard_payload_trailing_values:{trailing}"));
         }
@@ -845,6 +844,8 @@ impl StandardCube {
         }
         Ok(Self {
             layout,
+            width,
+            decode,
             axis_values,
             axis_unit,
             axis_kind,
@@ -855,11 +856,23 @@ impl StandardCube {
         })
     }
 
+    fn byte_index(&self, row: usize, col: usize, band: usize) -> u64 {
+        let layout = &self.layout;
+        let (samples, lines, bands) = (layout.samples as u64, layout.lines as u64, layout.bands as u64);
+        let (row, col, band) = (row as u64, col as u64, band as u64);
+        let index = match layout.interleave {
+            Interleave::Bsq => (band * lines + row) * samples + col,
+            Interleave::Bil => (row * bands + band) * samples + col,
+            Interleave::Bip => (row * samples + col) * bands + band,
+        };
+        layout.header_offset + index * self.width as u64
+    }
+
     fn decode_value(&self, bytes: &[u8]) -> f64 {
-        let value = (self.layout.decode)(bytes);
+        let value = (self.decode)(bytes);
         let ignored = self.ignore_value.as_ref().is_some_and(|sentinel| match sentinel {
             IgnoreValue::Decoded(sentinel) => value == *sentinel,
-            IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..self.layout.width],
+            IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..self.width],
         });
         if value.is_finite() && !ignored {
             value

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nirs4all_formats::{
     open_envi_scene, open_path_with_options, open_with_sidecars_and_options, read_envi_calibration,
-    CubeWindow, EnviScene, InMemorySidecars, ReadOptions,
+    CubeWindow, EnviScene, Error, InMemorySidecars, ReadOptions,
 };
 use sha2::{Digest, Sha256};
 
@@ -130,6 +130,10 @@ fn repeated_range_reads_match_dense_records_in_every_layout_and_byte_order() {
             assert!(scene
                 .read_window(CubeWindow::new(0, Some(0), 0, None))
                 .is_err());
+            let empty_columns = scene
+                .read_window(CubeWindow::new(0, None, 5, Some(5)))
+                .unwrap_err();
+            assert!(empty_columns.to_string().contains("column window 5..5"));
 
             let sidecars = Arc::new(InMemorySidecars::new().with("scene.img", bytes.clone()));
             for (row_start, row_end, col_start, col_end) in [(4, 6, 5, 10), (77, 80, 31, 33)] {
@@ -190,47 +194,61 @@ fn repeated_range_reads_match_dense_records_in_every_layout_and_byte_order() {
 
 #[test]
 fn verified_source_reads_only_the_requested_voxels_across_scratch_boundaries() {
-    let cols = 1024 * 1024 / 4 + 8;
-    let header = format!(
-        "ENVI\nfile type = ENVI Standard\nlines = 1\nsamples = {cols}\nbands = 1\n\
-         data type = 4\nbyte order = 0\ninterleave = bip\n"
-    );
-    let mut bytes = Vec::with_capacity(cols * 4);
-    for col in 0..cols {
-        bytes.extend((col as f32).to_le_bytes());
-    }
-    let digest = Sha256::digest(&bytes);
-    let mut verified_digest = [0; 32];
-    verified_digest.copy_from_slice(&digest);
-    let counts = ReadCounts::default();
-    let source = MeasuredSource {
-        bytes: Cursor::new(&bytes),
-        counts: counts.clone(),
-    };
-    let mut scene = EnviScene::with_verified_sha256(
-        Path::new("scene.hdr"),
-        header.as_bytes(),
-        Path::new("scene.img"),
-        source,
-        verified_digest,
-    )
-    .unwrap();
-    assert_eq!(counts.get(), (0, 0, 0));
-    let record = scene
-        .read_window(CubeWindow::new(0, None, 1, Some(cols - 1)))
+    const SCRATCH: usize = 1024 * 1024;
+    const BANDS: usize = 3;
+    for (interleave, cols, calls) in [
+        ("bip", SCRATCH / (4 * BANDS) + 8, 2),
+        ("bil", SCRATCH / 4 + 8, 2 * BANDS),
+        ("bsq", SCRATCH / 4 + 8, 2 * BANDS),
+    ] {
+        let header = format!(
+            "ENVI\nfile type = ENVI Standard\nlines = 1\nsamples = {cols}\nbands = {BANDS}\n\
+             data type = 4\nbyte order = 0\ninterleave = {interleave}\n"
+        );
+        let mut bytes = Vec::with_capacity(cols * BANDS * 4);
+        for voxel in 0..cols * BANDS {
+            bytes.extend((voxel as f32).to_le_bytes());
+        }
+        let digest = Sha256::digest(&bytes);
+        let mut verified_digest = [0; 32];
+        verified_digest.copy_from_slice(&digest);
+        let counts = ReadCounts::default();
+        let source = MeasuredSource {
+            bytes: Cursor::new(&bytes),
+            counts: counts.clone(),
+        };
+        let mut scene = EnviScene::with_verified_sha256(
+            Path::new("scene.hdr"),
+            header.as_bytes(),
+            Path::new("scene.img"),
+            source,
+            verified_digest,
+        )
         .unwrap();
-    assert_eq!(counts.get(), ((cols - 2) * 4, 1024 * 1024, 2));
-    let values = &record.signals["spectrum"].values;
-    for (index, value) in values.iter().copied().enumerate() {
-        assert_eq!(value, (index + 1) as f64);
+        assert_eq!(counts.get(), (0, 0, 0));
+        let record = scene
+            .read_window(CubeWindow::new(0, None, 1, Some(cols - 1)))
+            .unwrap();
+        assert_eq!(counts.get(), ((cols - 2) * BANDS * 4, SCRATCH, calls));
+        let values = &record.signals["spectrum"].values;
+        for (index, value) in values.iter().copied().enumerate() {
+            let column = index / BANDS + 1;
+            let band = index % BANDS;
+            let expected = if interleave == "bip" {
+                column * BANDS + band
+            } else {
+                band * cols + column
+            };
+            assert_eq!(value, expected as f64);
+        }
+        assert_eq!(
+            record.provenance.sources[1].sha256,
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
     }
-    assert_eq!(
-        record.provenance.sources[1].sha256,
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
 }
 
 #[test]
@@ -270,6 +288,225 @@ fn native_open_matches_header_and_binary_primary_pairing_and_provenance() {
         .pop()
         .unwrap();
     assert_eq!(ranged, plain);
+}
+
+#[test]
+fn native_path_uses_existing_sidecar_resolution_for_parent_paths_and_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene_dir = dir.path().join("scene");
+    std::fs::create_dir(&scene_dir).unwrap();
+    let header = scene_dir.join("scene.hdr");
+    let outside = dir.path().join("outside.img");
+    std::fs::write(&outside, 17.0_f32.to_le_bytes()).unwrap();
+    let layout = "ENVI\nfile type = ENVI Standard\nsamples = 1\nlines = 1\nbands = 1\n\
+                  data type = 4\nbyte order = 0\n";
+    let window = CubeWindow::new(0, None, 0, None);
+    let options = ReadOptions::default().single_record();
+    let absolute = outside.display().to_string();
+    let references = ["../outside.img", absolute.as_str()];
+    #[cfg(unix)]
+    let references = {
+        std::os::unix::fs::symlink(&outside, scene_dir.join("linked.img")).unwrap();
+        references.into_iter().chain(["linked.img"])
+    };
+    for reference in references {
+        std::fs::write(&header, format!("{layout}data file = {reference}\n")).unwrap();
+        let ordinary = open_path_with_options(&header, &options)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let ranged = open_envi_scene(&header)
+            .unwrap()
+            .read_window(window.clone())
+            .unwrap();
+        assert_eq!(ranged, ordinary);
+        assert_eq!(ranged.signals["spectrum"].values, [17.0]);
+    }
+
+    std::fs::write(&header, layout).unwrap();
+    let directory = scene_dir.join("scene.img");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(scene_dir.join("scene.dat"), 23.0_f32.to_le_bytes()).unwrap();
+    let ordinary_error = open_path_with_options(&header, &options).unwrap_err();
+    let range_error = open_envi_scene(&header).err().unwrap();
+    for error in [ordinary_error, range_error] {
+        assert!(matches!(error, Error::Io { path, .. } if path == directory));
+    }
+}
+
+#[test]
+fn legacy_envi_admission_keeps_its_error_order_and_payload_diagnostics() {
+    let header_path = Path::new("broken.hdr");
+    let binary_path = Path::new("broken.img");
+    let header = |samples, lines, bands, data_type, order, offset| {
+        format!(
+            "ENVI\nfile type = ENVI Standard\nsamples = {samples}\nlines = {lines}\nbands = {bands}\n\
+             data type = {data_type}\nbyte order = {order}\nheader offset = {offset}\n"
+        )
+    };
+    let options = ReadOptions::default().single_record();
+    let missing = open_with_sidecars_and_options(
+        header_path,
+        header(1, 1, 1, 99, 0, "0").as_bytes(),
+        Arc::new(InMemorySidecars::new()),
+        &options,
+    )
+    .unwrap_err();
+    assert!(matches!(missing, Error::UnsupportedSidecar { .. }));
+
+    for (header, bytes, expected) in [
+        (
+            header(1, 1, 1, 99, 0, "7"),
+            vec![0; 6],
+            "ENVI Standard header offset 7 exceeds payload length 6",
+        ),
+        (
+            header(usize::MAX, usize::MAX, 2, 99, 0, "0"),
+            vec![0; 6],
+            "ENVI Standard dimensions overflow",
+        ),
+        (
+            header(1, 1, 1, 99, 0, "0"),
+            vec![0; 6],
+            "ENVI data type 99 is not supported yet",
+        ),
+        (
+            header(1, 1, 1, 4, 2, "0"),
+            vec![0; 6],
+            "invalid ENVI byte order: 2",
+        ),
+        (
+            header(1, 1, 1, 4, 0, "0"),
+            vec![0; 6],
+            "ENVI payload length 6 is not aligned to 4-byte values",
+        ),
+        (
+            header(2, 1, 1, 4, 0, "0"),
+            vec![0; 4],
+            "ENVI Standard payload has 1 values; expected 2",
+        ),
+        (
+            header(1, 1, 1, 4, 0, "7.0"),
+            vec![0; 4],
+            "invalid ENVI header offset: 7.0",
+        ),
+        (
+            header(1, 1, 1, 4, 0, "-1"),
+            vec![0; 4],
+            "invalid ENVI header offset: -1",
+        ),
+    ] {
+        let ordinary_error = open_with_sidecars_and_options(
+            header_path,
+            header.as_bytes(),
+            Arc::new(InMemorySidecars::new().with(binary_path, bytes.clone())),
+            &options,
+        )
+        .unwrap_err();
+        let range_error = EnviScene::new(
+            header_path,
+            header.as_bytes(),
+            binary_path,
+            Cursor::new(bytes),
+        )
+        .err()
+        .unwrap();
+        for error in [ordinary_error, range_error] {
+            assert!(
+                matches!(error, Error::InvalidRecord(ref message) if message == expected),
+                "{error}"
+            );
+        }
+    }
+
+    let mut binary = vec![0; 7];
+    binary.extend_from_slice(&13.0_f32.to_le_bytes());
+    for offset in ["7", " 7 ", "+7"] {
+        let header = header(1, 1, 1, 4, 0, offset);
+        let mut scene = EnviScene::new(
+            header_path,
+            header.as_bytes(),
+            binary_path,
+            Cursor::new(binary.as_slice()),
+        )
+        .unwrap();
+        let range = scene
+            .read_window(CubeWindow::new(0, None, 0, None))
+            .unwrap();
+        let ordinary = open_with_sidecars_and_options(
+            header_path,
+            header.as_bytes(),
+            Arc::new(InMemorySidecars::new().with(binary_path, binary.clone())),
+            &options,
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        assert_eq!(range, ordinary);
+        assert_eq!(range.signals["spectrum"].values, [13.0]);
+    }
+}
+
+#[test]
+fn range_reads_preserve_camera_integer_extrema_and_ignore_values() {
+    for (data_type, sentinel, bytes, expected) in [
+        (
+            2,
+            "-32768",
+            [
+                i16::MIN.to_be_bytes(),
+                (-37_i16).to_be_bytes(),
+                i16::MAX.to_be_bytes(),
+            ]
+            .concat(),
+            [-37.0, f64::from(i16::MAX)],
+        ),
+        (
+            12,
+            "65535",
+            [
+                u16::MAX.to_be_bytes(),
+                27_u16.to_be_bytes(),
+                65534_u16.to_be_bytes(),
+            ]
+            .concat(),
+            [27.0, 65534.0],
+        ),
+        (
+            13,
+            "17",
+            [
+                17_u32.to_be_bytes(),
+                16_u32.to_be_bytes(),
+                u32::MAX.to_be_bytes(),
+            ]
+            .concat(),
+            [16.0, f64::from(u32::MAX)],
+        ),
+    ] {
+        let header = format!(
+            "ENVI\nfile type = ENVI Standard\nsamples = 1\nlines = 3\nbands = 1\n\
+             data type = {data_type}\ninterleave = bil\nbyte order = 1\ndata ignore value = {sentinel}\n"
+        );
+        let mut scene = EnviScene::new(
+            Path::new("camera.hdr"),
+            header.as_bytes(),
+            Path::new("camera.img"),
+            Cursor::new(bytes),
+        )
+        .unwrap();
+        let full = scene
+            .read_window(CubeWindow::new(0, None, 0, None))
+            .unwrap();
+        let signal = &full.signals["spectrum"];
+        assert!(signal.values[0].is_nan());
+        assert_eq!(signal.values[1..], expected);
+        let last = scene
+            .read_window(CubeWindow::new(2, None, 0, None))
+            .unwrap();
+        assert_eq!(last.signals["spectrum"].values, [expected[1]]);
+        assert_eq!(last.signals["spectrum"].coords["row"].values, [2.0]);
+    }
 }
 
 #[test]

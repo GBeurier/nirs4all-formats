@@ -121,6 +121,11 @@ let record = scene.read_window(roi)?;
 # Ok::<(), nirs4all_formats::Error>(())
 ```
 
+The native path helper follows the native resolver, including absolute
+companion references and paths outside the header directory. Use it with
+trusted headers. Hosts with scoped file access can open the companion
+themselves.
+
 `EnviScene::new` accepts an explicitly paired header and an immutable
 `Read + Seek` companion. On admission, it checks the layout and extent, and
 computes the full binary SHA-256 using at most 1 MiB of scratch space. The

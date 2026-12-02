@@ -21,7 +21,7 @@ impl FsSidecars {
         Self { base: base.into() }
     }
 
-    fn resolve(&self, relative: &Path) -> PathBuf {
+    pub(crate) fn resolve(&self, relative: &Path) -> PathBuf {
         if relative.is_absolute() {
             relative.to_path_buf()
         } else {

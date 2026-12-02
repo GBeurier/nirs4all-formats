@@ -2,10 +2,11 @@
 
 use super::{
     binary_relative_path, header_value, paired_rel_paths, parse_bad_band_list, parse_envi_header,
-    parse_usize, CubeLayout, Interleave, StandardCube, CUBE_CONTEXT, CUBE_EXTENSIONS, READER,
+    parse_usize, CubeAddressSpace, CubeLayout, Interleave, StandardCube, CUBE_CONTEXT,
+    CUBE_EXTENSIONS, READER,
 };
 use crate::registry::cube_region;
-use crate::{CubeWindow, Error, ReadOptions, Result, SourceFile, SpectralRecord};
+use crate::{CubeWindow, Error, FsSidecars, ReadOptions, Result, SidecarResolver, SourceFile, SpectralRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -185,7 +186,7 @@ impl<S: Read + Seek> EnviScene<S> {
             path: binary_path.to_path_buf(),
             source,
         };
-        let layout = CubeLayout::from_header(header)?;
+        let layout = CubeLayout::from_header(header, CubeAddressSpace::Seekable)?;
         let binary_len = source.seek(SeekFrom::End(0)).map_err(io_error)?;
         let cube = StandardCube::new(header, layout, binary_len)?;
         let calibration = EnviCalibration::from_header(header, cube.layout.bands);
@@ -241,7 +242,7 @@ impl<S: Read + Seek> EnviScene<S> {
         voxels.resize(voxel_count, 0.0);
 
         let interleave = self.cube.layout.interleave;
-        let width = self.cube.layout.width;
+        let width = self.cube.width;
         let span_values = match interleave {
             Interleave::Bip => row_values,
             Interleave::Bsq | Interleave::Bil => cols.len(),
@@ -304,8 +305,8 @@ impl<S: Read + Seek> EnviScene<S> {
             path: self.binary_source.path.clone().into(),
             source,
         };
-        let offset = self.cube.layout.byte_index(row, col, band);
-        let width = self.cube.layout.width;
+        let offset = self.cube.byte_index(row, col, band);
+        let width = self.cube.width;
         self.source.seek(SeekFrom::Start(offset)).map_err(io_error)?;
         while values.len() > 0 {
             let byte_len = values.len().min(scratch.len() / width) * width;
@@ -344,26 +345,28 @@ fn hash_source(source: &mut (impl Read + Seek), len: u64) -> io::Result<[u8; 32]
 ///
 /// A header primary resolves its declared binary or the usual same-stem
 /// companion. A binary primary uses the given file and its same-stem .hdr.
-/// Keep the underlying files immutable while using the scene.
+/// This helper follows the native resolver, including absolute paths and
+/// paths outside the header directory. Use it with trusted headers and keep
+/// the files immutable. Hosts with scoped file access can open the companion
+/// themselves and pass the handle to [`EnviScene::new`].
 pub fn open_envi_scene(path: &Path) -> Result<EnviScene<File>> {
     let (header_rel, data_hint_rel) = paired_rel_paths(path)?;
     let base = path.parent().unwrap_or_else(|| Path::new(""));
-    let header_path = base.join(header_rel);
-    let header_bytes = std::fs::read(&header_path).map_err(|source| Error::Io {
-        path: header_path.clone(),
-        source,
-    })?;
+    let sidecars = FsSidecars::new(base);
+    let header_path = sidecars.resolve(&header_rel);
+    let header_bytes = sidecars.read(&header_rel)?;
     let header = standard_header(&header_bytes)?;
-    let binary_path = base.join(binary_relative_path(
-        path,
-        data_hint_rel,
-        &header,
-        CUBE_EXTENSIONS,
-        |candidate| base.join(candidate).exists(),
-    )?);
-    let source = File::open(&binary_path).map_err(|source| Error::Io {
+    let binary_rel = binary_relative_path(path, data_hint_rel, &header, CUBE_EXTENSIONS, |candidate| {
+        sidecars.contains(candidate)
+    })?;
+    let binary_path = sidecars.resolve(&binary_rel);
+    let io_error = |source| Error::Io {
         path: binary_path.clone(),
         source,
-    })?;
+    };
+    let source = File::open(&binary_path).map_err(io_error)?;
+    if source.metadata().map_err(io_error)?.is_dir() {
+        return Err(io_error(io::Error::from(io::ErrorKind::IsADirectory)));
+    }
     EnviScene::bind(&header_path, &header_bytes, &binary_path, source, &header, None)
 }
