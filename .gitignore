@@ -57,3 +57,7 @@ docs/dev/IMPL_PLAN_2026_05_22.md
 /bindings/csharp/**/bin/
 /bindings/csharp/**/obj/
 /bindings/julia/**/Manifest.toml
+
+# Personal agent instructions
+/AGENTS.md
+/CLAUDE.md

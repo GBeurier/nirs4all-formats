@@ -1,5 +1,7 @@
 # Contributing to nirs4all-formats
 
+For an agent-assisted contribution, see [Developing with a coding agent](AGENT_OPERATIONS.md).
+
 ## Submit a format for reverse engineering
 
 **[Open the format request and attach files on GitHub](https://github.com/GBeurier/nirs4all-formats/issues/new?template=01-request-format.yml).** We use the request to identify the format and develop its reader locally. You can submit a request without writing code.
