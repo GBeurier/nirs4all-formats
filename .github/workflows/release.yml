@@ -83,8 +83,11 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build release artifacts
         shell: bash
+        env:
+          # Include the RData decoder's XZ dependency in the static C archive.
+          LZMA_API_STATIC: "1"
         run: |
-          cargo build --release --target ${{ matrix.target }} -p nirs4all-formats-capi
+          cargo build --release --locked --target ${{ matrix.target }} -p nirs4all-formats-capi
           STAGING="nirs4all-formats-capi-${{ matrix.target }}"
           mkdir -p "$STAGING/lib" "$STAGING/include" "$STAGING/LICENSES"
           cp crates/nirs4all-formats-capi/include/nirs4all_formats.h "$STAGING/include/"
@@ -98,6 +101,11 @@ jobs:
             Windows) cp "$build_dir"/nirs4all_formats_capi.{lib,dll,dll.lib} "$STAGING/lib/" ;;
             *) exit 1 ;;
           esac
+          if [ "$RUNNER_OS" = Linux ]; then
+            cc -I "$STAGING/include" crates/nirs4all-formats-capi/examples/probe_version.c \
+              "$STAGING/lib/libnirs4all_formats_capi.a" -lm -ldl -lpthread -o "$RUNNER_TEMP/probe_version"
+            "$RUNNER_TEMP/probe_version"
+          fi
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a "${STAGING}.zip" "$STAGING/"
           else
