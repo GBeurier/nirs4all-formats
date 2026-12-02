@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,11 +15,19 @@ use crate::registry::{cube_pixels, cube_region, ReadOptions, SidecarRequirement}
 use crate::sidecars::FsSidecars;
 use crate::Reader;
 
+mod scene;
+
+pub use scene::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};
+
+const READER: &str = "nirs4all_formats::readers::envi_sli";
+const CUBE_CONTEXT: &str = "ENVI Standard cube";
+const CUBE_EXTENSIONS: &[&str] = &["img", "IMG", "dat", "DAT"];
+
 pub struct EnviSliReader;
 
 impl Reader for EnviSliReader {
     fn name(&self) -> &'static str {
-        "nirs4all_formats::readers::envi_sli"
+        READER
     }
 
     fn sniff(&self, head: &[u8], path: &Path) -> Option<FormatProbe> {
@@ -363,55 +372,50 @@ fn load_data_payload<'a>(
     header: &BTreeMap<String, String>,
     fallback_extensions: &[&str],
 ) -> Result<(Cow<'a, [u8]>, PathBuf)> {
-    let base = primary_name
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(""));
-    let primary_rel = primary_name
-        .file_name()
-        .map(PathBuf::from)
-        .unwrap_or_default();
-
-    // If the primary file is the data file itself, use its bytes.
+    let base = primary_name.parent().unwrap_or_else(|| Path::new(""));
     if !header_is_primary {
         if let Some(hint) = &data_hint_rel {
-            if hint == &primary_rel {
+            if Some(hint.as_os_str()) == primary_name.file_name() {
                 return Ok((Cow::Borrowed(primary_bytes), base.join(hint)));
             }
         }
     }
 
-    // Caller-provided hint.
+    let relative = binary_relative_path(
+        primary_name,
+        data_hint_rel,
+        header,
+        fallback_extensions,
+        |path| sidecars.contains(path),
+    )?;
+    let bytes = sidecars.read(&relative)?;
+    Ok((Cow::Owned(bytes), base.join(relative)))
+}
+
+fn binary_relative_path(
+    primary_name: &Path,
+    data_hint_rel: Option<PathBuf>,
+    header: &BTreeMap<String, String>,
+    fallback_extensions: &[&str],
+    contains: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
     if let Some(hint) = data_hint_rel {
-        let display = base.join(&hint);
-        let bytes = sidecars.read(&hint)?;
-        return Ok((Cow::Owned(bytes), display));
+        return Ok(hint);
     }
-
-    // Header may name a data file explicitly.
     if let Some(value) = header_value(header, "data file") {
-        let rel = PathBuf::from(value);
-        let display = if rel.is_absolute() {
-            rel.clone()
-        } else {
-            base.join(&rel)
-        };
-        let bytes = sidecars.read(&rel)?;
-        return Ok((Cow::Owned(bytes), display));
+        return Ok(PathBuf::from(value));
     }
 
-    // Fallback: try common companion extensions next to the header.
+    let primary_rel = primary_name.file_name().map(PathBuf::from).unwrap_or_default();
     let stem = primary_rel.with_extension("");
     for extension in fallback_extensions {
         let candidate = stem.with_extension(extension);
-        if sidecars.contains(&candidate) {
-            let display = base.join(&candidate);
-            let bytes = sidecars.read(&candidate)?;
-            return Ok((Cow::Owned(bytes), display));
+        if contains(&candidate) {
+            return Ok(candidate);
         }
     }
     Err(Error::UnsupportedSidecar {
-        path: base.join(&primary_rel),
+        path: primary_name.to_path_buf(),
         reason: format!(
             "missing ENVI binary (expected one of: {})",
             fallback_extensions.join(", ")
@@ -617,20 +621,7 @@ fn read_standard_cube(
     header: &BTreeMap<String, String>,
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
-    let samples = parse_usize(header, "samples")?;
-    let lines = parse_usize(header, "lines")?;
-    let bands = parse_usize(header, "bands")?;
-    let interleave = header_value(header, "interleave").unwrap_or("bsq");
-    let interleave = interleave.trim().to_ascii_lowercase();
-    if !matches!(interleave.as_str(), "bsq" | "bil" | "bip") {
-        return Err(Error::InvalidRecord(format!(
-            "ENVI Standard interleave '{interleave}' is not supported"
-        )));
-    }
-
-    let data_type = parse_usize(header, "data type")?;
-    let byte_order = parse_usize(header, "byte order")?;
-    let header_offset = parse_header_offset(header)?;
+    let layout = CubeLayout::from_header(header)?;
     let (data_bytes, data_display_path) = load_data_payload(
         primary_name,
         primary_bytes,
@@ -638,176 +629,28 @@ fn read_standard_cube(
         data_hint_rel,
         sidecars,
         header,
-        &["img", "IMG", "dat", "DAT"],
+        CUBE_EXTENSIONS,
     )?;
     let data_source = SourceFile::from_bytes(&data_display_path, &data_bytes, "binary");
-    if data_bytes.len() < header_offset {
-        return Err(Error::InvalidRecord(format!(
-            "ENVI Standard header offset {header_offset} exceeds payload length {}",
-            data_bytes.len()
-        )));
-    }
-
-    let expected_values = samples
-        .checked_mul(lines)
-        .and_then(|value| value.checked_mul(bands))
-        .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))?;
-    let payload = &data_bytes[header_offset..];
-    let (width, decode) = numeric_decoder(data_type, byte_order)?;
-    let available_values = numeric_payload_len(payload, width)?;
-    if available_values < expected_values {
-        return Err(Error::InvalidRecord(format!(
-            "ENVI Standard payload has {available_values} values; expected {expected_values}"
-        )));
-    }
-
-    let mut warnings = Vec::new();
-    if available_values > expected_values {
-        warnings.push(format!(
-            "envi_standard_payload_trailing_values:{}",
-            available_values - expected_values
-        ));
-    }
-    let raw_ignore_value = header_value(header, "data ignore value");
-    let ignore_value =
-        raw_ignore_value.and_then(|raw| parse_ignore_value(raw, data_type, byte_order));
+    let cube = StandardCube::new(header, layout, data_bytes.len() as u64)?;
     let value_at = |row, col, band| {
-        let index = cube_value_index(&interleave, samples, lines, bands, row, col, band) * width;
-        let bytes = &payload[index..index + width];
-        let value = decode(bytes);
-        let ignored = ignore_value
-            .as_ref()
-            .is_some_and(|(_, sentinel)| match sentinel {
-                IgnoreValue::Decoded(sentinel) => value == *sentinel,
-                IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..width],
-            });
-        if value.is_finite() && !ignored {
-            value
-        } else {
-            f64::NAN
-        }
+        let index = cube.layout.byte_index(row, col, band) as usize;
+        cube.decode_value(&data_bytes[index..index + cube.layout.width])
     };
-    let (axis_values, axis_unit, axis_kind) = axis_from_header(header, bands, &mut warnings)?;
-    let map_info = parse_map_info(header);
-    if let Some(rotated) = map_info
-        .as_ref()
-        .filter(|info| info.has_unsupported_rotation)
-    {
-        let warning = if rotated.rotation.is_some() {
-            "envi_standard_unsupported_map_rotation"
-        } else {
-            "envi_standard_invalid_map_rotation"
-        };
-        warnings.push(warning.to_string());
-    }
-    let raw_bad_band_list = header_value(header, "bbl");
-    let bad_band_list = raw_bad_band_list.and_then(|value| {
-        let flags = value
-            .split(',')
-            .map(parse_band_flag)
-            .collect::<Option<Vec<u8>>>()?;
-        (flags.len() == bands).then_some(flags)
-    });
-    if raw_bad_band_list.is_some() && bad_band_list.is_none() {
-        warnings.push("envi_standard_invalid_bad_band_list".to_string());
-    }
-    if raw_ignore_value.is_some() && ignore_value.is_none() {
-        warnings.push("envi_standard_invalid_data_ignore_value".to_string());
-    }
-    let mut envi = json!({
-        "description": header_value(header, "description"),
-        "file_type": header_value(header, "file type"),
-        "samples": samples,
-        "lines": lines,
-        "bands": bands,
-        "interleave": header_value(header, "interleave"),
-        "data_type": data_type,
-        "byte_order": byte_order,
-        "wavelength_units": header_value(header, "wavelength units"),
-        "sensor_type": header_value(header, "sensor type"),
-        "map_info": header_value(header, "map info"),
-        "map_info_parsed": map_info.as_ref().map(EnviMapInfo::as_json),
-        "coordinate_system_string": header_value(header, "coordinate system string"),
-    });
-    if let Some(value) = raw_ignore_value {
-        envi["data_ignore_value_raw"] = json!(value);
-        envi["data_ignore_value"] = json!(ignore_value.as_ref().map(|(value, _)| value));
-    }
-    if let Some(raw) = raw_bad_band_list {
-        envi["bbl_raw"] = json!(raw);
-        envi["bbl"] = json!(bad_band_list);
-    }
 
+    let CubeLayout { samples, lines, bands, .. } = cube.layout;
     if options.single_record_cube {
-        let (row_range, col_range) = cube_region(options, lines, samples, "ENVI Standard cube")?;
-        let n_rows = row_range.len();
-        let n_cols = col_range.len();
-        let voxels = row_range.clone().flat_map(|row| {
-            col_range
-                .clone()
+        let (rows, cols) = cube_region(options, lines, samples, CUBE_CONTEXT)?;
+        let voxels = rows.clone().flat_map(|row| {
+            cols.clone()
                 .flat_map(move |col| (0..bands).map(move |band| value_at(row, col, band)))
         });
-        let mut cube = Vec::with_capacity(n_rows * n_cols * bands);
-        cube.extend(voxels);
-        let axis = SpectralAxis::new(axis_values.clone(), axis_unit.clone(), axis_kind.clone())?;
-        let row_coord = SpectralAxis::new(
-            row_range.clone().map(|r| r as f64).collect(),
-            "pixel",
-            AxisKind::Index,
-        )?;
-        let col_coord = SpectralAxis::new(
-            col_range.clone().map(|c| c as f64).collect(),
-            "pixel",
-            AxisKind::Index,
-        )?;
-        let mut coords = BTreeMap::new();
-        coords.insert("row".to_string(), row_coord);
-        coords.insert("col".to_string(), col_coord);
-        let signal = SpectralArray::new_nd(
-            vec![n_rows, n_cols, bands],
-            vec!["row".to_string(), "col".to_string(), "x".to_string()],
-            axis,
-            coords,
-            cube,
-            SignalType::Unknown,
-            None,
-            "spectrum",
-            "file",
-        )?;
-        let mut signals = BTreeMap::new();
-        signals.insert("spectrum".to_string(), signal);
-        let mut metadata = BTreeMap::new();
-        metadata.insert("samples".to_string(), json!(samples));
-        metadata.insert("lines".to_string(), json!(lines));
-        metadata.insert("bands".to_string(), json!(bands));
-        metadata.insert("interleave".to_string(), json!(interleave));
-        metadata.insert("spatial_unit".to_string(), json!("pixel"));
-        metadata.insert("envi".to_string(), envi);
-        if let Some(map_info) = map_info.as_ref() {
-            map_info.insert_metadata(&mut metadata);
-        }
-        let record = SpectralRecord {
-            signals,
-            signal_type: SignalType::Unknown,
-            targets: BTreeMap::new(),
-            metadata,
-            provenance: Provenance {
-                format: "envi-standard-cube".to_string(),
-                reader: reader.to_string(),
-                reader_version: env!("CARGO_PKG_VERSION").to_string(),
-                sources: vec![header_source, data_source],
-                parsed_at_utc: None,
-                record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
-                warnings,
-            },
-            quality_flags: Vec::new(),
-        };
-        record.validate_envelope()?;
-        return Ok(vec![record]);
+        let mut values = Vec::with_capacity(rows.len() * cols.len() * bands);
+        values.extend(voxels);
+        return Ok(vec![cube.make_dense_record(reader, header_source, data_source, rows, cols, values)?]);
     }
 
-    let pixels = cube_pixels(options, lines, samples, "ENVI Standard cube")?;
-
+    let pixels = cube_pixels(options, lines, samples, CUBE_CONTEXT)?;
     let mut records = Vec::with_capacity(pixels.len());
     for (row, col) in pixels {
         let spectrum = (0..bands).map(|band| value_at(row, col, band)).collect();
@@ -818,34 +661,274 @@ fn read_standard_cube(
             row * samples + col,
             row,
             col,
-            &envi,
-            map_info.as_ref(),
-            &axis_values,
-            &axis_unit,
-            axis_kind.clone(),
+            &cube.envi,
+            cube.map_info.as_ref(),
+            &cube.axis_values,
+            &cube.axis_unit,
+            cube.axis_kind.clone(),
             spectrum,
-            warnings.clone(),
+            cube.warnings.clone(),
         )?);
     }
     Ok(records)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cube_value_index(
-    interleave: &str,
+#[derive(Clone, Copy)]
+enum Interleave {
+    Bsq,
+    Bil,
+    Bip,
+}
+
+impl Interleave {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bsq => "bsq",
+            Self::Bil => "bil",
+            Self::Bip => "bip",
+        }
+    }
+}
+
+struct CubeLayout {
     samples: usize,
     lines: usize,
     bands: usize,
-    row: usize,
-    col: usize,
-    band: usize,
-) -> usize {
-    match interleave {
-        "bsq" => band * lines * samples + row * samples + col,
-        "bil" => row * bands * samples + band * samples + col,
-        "bip" => row * samples * bands + col * bands + band,
-        _ => unreachable!("interleave checked above"),
+    interleave: Interleave,
+    data_type: usize,
+    byte_order: usize,
+    header_offset: u64,
+    width: usize,
+    decode: EnviDecode,
+}
+
+impl CubeLayout {
+    fn from_header(header: &BTreeMap<String, String>) -> Result<Self> {
+        let samples = parse_usize(header, "samples")?;
+        let lines = parse_usize(header, "lines")?;
+        let bands = parse_usize(header, "bands")?;
+        let interleave = match header_value(header, "interleave")
+            .unwrap_or("bsq")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "bsq" => Interleave::Bsq,
+            "bil" => Interleave::Bil,
+            "bip" => Interleave::Bip,
+            value => return Err(Error::InvalidRecord(format!(
+                "ENVI Standard interleave '{value}' is not supported"
+            ))),
+        };
+        let data_type = parse_usize(header, "data type")?;
+        let byte_order = parse_usize(header, "byte order")?;
+        let header_offset = header_value(header, "header offset")
+            .unwrap_or("0")
+            .parse::<u64>()
+            .map_err(|_| Error::InvalidRecord(format!(
+                "invalid ENVI header offset: {}",
+                header_value(header, "header offset").unwrap_or_default()
+            )))?;
+        let (width, decode) = numeric_decoder(data_type, byte_order)?;
+        Ok(Self {
+            samples,
+            lines,
+            bands,
+            interleave,
+            data_type,
+            byte_order,
+            header_offset,
+            width,
+            decode,
+        })
     }
+
+    fn byte_index(&self, row: usize, col: usize, band: usize) -> u64 {
+        let (samples, lines, bands) = (self.samples as u64, self.lines as u64, self.bands as u64);
+        let (row, col, band) = (row as u64, col as u64, band as u64);
+        let index = match self.interleave {
+            Interleave::Bsq => (band * lines + row) * samples + col,
+            Interleave::Bil => (row * bands + band) * samples + col,
+            Interleave::Bip => (row * samples + col) * bands + band,
+        };
+        self.header_offset + index * self.width as u64
+    }
+
+    fn trailing_values(&self, binary_len: u64) -> Result<u64> {
+        let payload_len = binary_len.checked_sub(self.header_offset).ok_or_else(|| {
+            Error::InvalidRecord(format!(
+                "ENVI Standard header offset {} exceeds payload length {binary_len}",
+                self.header_offset
+            ))
+        })?;
+        let width = self.width as u64;
+        if !payload_len.is_multiple_of(width) {
+            return Err(Error::InvalidRecord(format!(
+                "ENVI payload length {payload_len} is not aligned to {width}-byte values"
+            )));
+        }
+        let expected_values = (self.samples as u64)
+            .checked_mul(self.lines as u64)
+            .and_then(|value| value.checked_mul(self.bands as u64))
+            .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))?;
+        let available_values = payload_len / width;
+        available_values.checked_sub(expected_values).ok_or_else(|| {
+            Error::InvalidRecord(format!(
+                "ENVI Standard payload has {available_values} values; expected {expected_values}"
+            ))
+        })
+    }
+}
+
+struct StandardCube {
+    layout: CubeLayout,
+    axis_values: Vec<f64>,
+    axis_unit: String,
+    axis_kind: AxisKind,
+    ignore_value: Option<IgnoreValue>,
+    map_info: Option<EnviMapInfo>,
+    envi: serde_json::Value,
+    warnings: Vec<String>,
+}
+
+impl StandardCube {
+    fn new(header: &BTreeMap<String, String>, layout: CubeLayout, binary_len: u64) -> Result<Self> {
+        let CubeLayout { samples, lines, bands, data_type, byte_order, .. } = layout;
+        let mut warnings = Vec::new();
+        let trailing = layout.trailing_values(binary_len)?;
+        if trailing > 0 {
+            warnings.push(format!("envi_standard_payload_trailing_values:{trailing}"));
+        }
+        let raw_ignore_value = header_value(header, "data ignore value");
+        let ignore_value =
+            raw_ignore_value.and_then(|raw| parse_ignore_value(raw, data_type, byte_order));
+        let (axis_values, axis_unit, axis_kind) = axis_from_header(header, bands, &mut warnings)?;
+        let map_info = parse_map_info(header);
+        if let Some(rotated) = map_info.as_ref().filter(|info| info.has_unsupported_rotation) {
+            let warning = if rotated.rotation.is_some() {
+                "envi_standard_unsupported_map_rotation"
+            } else {
+                "envi_standard_invalid_map_rotation"
+            };
+            warnings.push(warning.to_string());
+        }
+        let raw_bad_band_list = header_value(header, "bbl");
+        let bad_band_list = raw_bad_band_list.and_then(|raw| parse_bad_band_list(raw, bands));
+        if raw_bad_band_list.is_some() && bad_band_list.is_none() {
+            warnings.push("envi_standard_invalid_bad_band_list".to_string());
+        }
+        if raw_ignore_value.is_some() && ignore_value.is_none() {
+            warnings.push("envi_standard_invalid_data_ignore_value".to_string());
+        }
+        let mut envi = json!({
+            "description": header_value(header, "description"),
+            "file_type": header_value(header, "file type"),
+            "samples": samples,
+            "lines": lines,
+            "bands": bands,
+            "interleave": header_value(header, "interleave"),
+            "data_type": data_type,
+            "byte_order": byte_order,
+            "wavelength_units": header_value(header, "wavelength units"),
+            "sensor_type": header_value(header, "sensor type"),
+            "map_info": header_value(header, "map info"),
+            "map_info_parsed": map_info.as_ref().map(EnviMapInfo::as_json),
+            "coordinate_system_string": header_value(header, "coordinate system string"),
+        });
+        if let Some(value) = raw_ignore_value {
+            envi["data_ignore_value_raw"] = json!(value);
+            envi["data_ignore_value"] = json!(ignore_value.as_ref().map(|(value, _)| value));
+        }
+        if let Some(raw) = raw_bad_band_list {
+            envi["bbl_raw"] = json!(raw);
+            envi["bbl"] = json!(bad_band_list);
+        }
+        Ok(Self {
+            layout,
+            axis_values,
+            axis_unit,
+            axis_kind,
+            ignore_value: ignore_value.map(|(_, sentinel)| sentinel),
+            map_info,
+            envi,
+            warnings,
+        })
+    }
+
+    fn decode_value(&self, bytes: &[u8]) -> f64 {
+        let value = (self.layout.decode)(bytes);
+        let ignored = self.ignore_value.as_ref().is_some_and(|sentinel| match sentinel {
+            IgnoreValue::Decoded(sentinel) => value == *sentinel,
+            IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..self.layout.width],
+        });
+        if value.is_finite() && !ignored {
+            value
+        } else {
+            f64::NAN
+        }
+    }
+
+    fn make_dense_record(
+        &self,
+        reader: &str,
+        header_source: SourceFile,
+        data_source: SourceFile,
+        rows: Range<usize>,
+        cols: Range<usize>,
+        voxels: Vec<f64>,
+    ) -> Result<SpectralRecord> {
+        let CubeLayout { samples, lines, bands, interleave, .. } = self.layout;
+        let shape = vec![rows.len(), cols.len(), bands];
+        let axis = SpectralAxis::new(self.axis_values.clone(), &self.axis_unit, self.axis_kind.clone())?;
+        let row_coord = SpectralAxis::new(rows.map(|r| r as f64).collect(), "pixel", AxisKind::Index)?;
+        let col_coord = SpectralAxis::new(cols.map(|c| c as f64).collect(), "pixel", AxisKind::Index)?;
+        let coords = BTreeMap::from([("row".to_string(), row_coord), ("col".to_string(), col_coord)]);
+        let signal = SpectralArray::new_nd(
+            shape,
+            vec!["row".to_string(), "col".to_string(), "x".to_string()],
+            axis,
+            coords,
+            voxels,
+            SignalType::Unknown,
+            None,
+            "spectrum",
+            "file",
+        )?;
+        let mut metadata = BTreeMap::from([
+            ("samples".to_string(), json!(samples)),
+            ("lines".to_string(), json!(lines)),
+            ("bands".to_string(), json!(bands)),
+            ("interleave".to_string(), json!(interleave.as_str())),
+            ("spatial_unit".to_string(), json!("pixel")),
+            ("envi".to_string(), self.envi.clone()),
+        ]);
+        if let Some(map_info) = &self.map_info {
+            map_info.insert_metadata(&mut metadata);
+        }
+        let record = SpectralRecord {
+            signals: BTreeMap::from([("spectrum".to_string(), signal)]),
+            signal_type: SignalType::Unknown,
+            targets: BTreeMap::new(),
+            metadata,
+            provenance: Provenance {
+                format: "envi-standard-cube".to_string(),
+                reader: reader.to_string(),
+                reader_version: env!("CARGO_PKG_VERSION").to_string(),
+                sources: vec![header_source, data_source],
+                parsed_at_utc: None,
+                record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
+                warnings: self.warnings.clone(),
+            },
+            quality_flags: Vec::new(),
+        };
+        record.validate_envelope()?;
+        Ok(record)
+    }
+}
+
+fn parse_bad_band_list(raw: &str, bands: usize) -> Option<Vec<u8>> {
+    let flags = raw.split(',').map(parse_band_flag).collect::<Option<Vec<_>>>()?;
+    (flags.len() == bands).then_some(flags)
 }
 
 #[allow(clippy::too_many_arguments)]

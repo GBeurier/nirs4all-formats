@@ -4,6 +4,19 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
+## [0.4.1]
+
+### Added
+
+- Open a reusable ENVI Standard scene over a seekable source in Rust or a
+  synchronous byte-range source in WASM. The scene retains the full-source
+  provenance and reads only the stored voxels of each requested window after
+  admission. Window records keep the existing shape, masks and coordinates.
+- Read typed wavelength, FWHM, band quality, radiance and reflectance gain
+  and offset, reflectance scale and declared data units from ENVI Standard
+  headers. The calibration API describes stored measurements without applying
+  calibration or changing existing records, schemas or C ABI.
+
 ## [0.4.0] - 2026-12-02
 
 ### Compatibility for the 0.4 series

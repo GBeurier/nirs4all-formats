@@ -2,7 +2,7 @@
 
 Browser- and Node-friendly bridge to the `nirs4all-formats` Rust core. It runs the
 format sniffers **and** the decoders entirely in WebAssembly, from in-memory
-bytes — no filesystem required.
+bytes or an ENVI Standard byte-range callback — no filesystem required.
 
 ## Build
 
@@ -58,6 +58,11 @@ FGI XML+HDF5, NetCDF MFRSR) return an `UnsupportedSidecar` error from
 ```ts
 const records = openWithSidecars("cube.img", imgBytes, { "cube.hdr": hdrBytes });
 ```
+
+For large ENVI Standard scenes, use [`EnviRangeScene`](../../docs/bindings/wasm.md#range-reads-for-envi-standard)
+to reuse one bounded-memory bind and read only the voxels of each subsequent
+window. `readEnviCalibration` exposes typed header fields without reading the
+binary.
 
 ## Scope & feature flags
 

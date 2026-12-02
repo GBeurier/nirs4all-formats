@@ -9,6 +9,8 @@
 //! HDF5/NetCDF-backed readers, MATLAB/RData, and Parquet, including
 //! zstd-compressed Parquet pages.
 
+mod envi;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +26,8 @@ use nirs4all_formats::{
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
 use wasm_bindgen::prelude::*;
+
+pub use envi::{read_envi_calibration, EnviRangeScene};
 
 fn error_with_code(error: impl std::fmt::Display, code: &str) -> JsValue {
     let exception = js_sys::Error::new(&error.to_string());

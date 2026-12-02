@@ -88,3 +88,5 @@ register_readers! {
     sed => SedReader,
     svc_sig => SvcSigReader,
 }
+
+pub use envi_sli::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};

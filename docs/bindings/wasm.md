@@ -1,8 +1,8 @@
 # WebAssembly / JS Binding
 
 The WASM binding runs the `nirs4all-formats` sniffers and decoders in the browser or
-in Node, entirely from in-memory bytes. Parser logic stays in the Rust core; the
-binding only serialises records to plain JS objects.
+in Node, from in-memory bytes or an ENVI Standard range source. Parser logic
+stays in the Rust core and the binding serializes records to plain JS objects.
 
 ## Build & package
 
@@ -62,6 +62,49 @@ try {
   const records = openWithSidecars("cube.img", imgBytes, { "cube.hdr": hdrBytes });
 }
 ```
+
+## Range reads for ENVI Standard
+
+Pair the header and binary using the same sidecar declaration as
+`openWithSidecars`. In a browser worker, pass the immutable binary `File`
+as a synchronous byte-range source. The example uses header bytes already
+read from the separately selected header file.
+
+```ts
+import init, { EnviRangeScene, readEnviCalibration } from "./nirs4all_formats_wasm.js";
+
+await init();
+const calibration = readEnviCalibration(headerBytes);
+const reader = new FileReaderSync();
+const scene = new EnviRangeScene(
+  headerFile.name, headerBytes, binaryFile.name, binaryFile.size,
+  (offset: number, length: number) =>
+    new Uint8Array(reader.readAsArrayBuffer(binaryFile.slice(offset, offset + length))),
+);
+try {
+  const shape = scene.windowShape(4, 6, 15, 20); // [2, 5, bands]
+  // Check a host memory budget using the selected extent before decoding.
+  const window = scene.readWindow(4, 6, 15, 20);
+  // Use window.signals, window.metadata and window.provenance.
+} finally {
+  scene.free();
+}
+```
+
+The callback returns exactly the requested number of bytes. Scene admission
+hashes the companion once in bounded chunks and subsequent windows read only
+their stored voxels. When the caller already verified the full SHA-256 of
+the same immutable source, `EnviRangeScene.withVerifiedSha256` accepts the
+constructor arguments plus the 32 digest bytes and skips the streaming pass.
+`scene.shape()` returns the full extent. `windowShape`
+and `readWindow` take zero-based, half-open ranges, with an undefined end
+selecting through the corresponding dimension. The returned record has the
+same fields as dense `openWithSidecars`. Its `signals.spectrum.values` is a
+`Float64Array` in row, column, band order with `NaN` for missing voxels.
+The window buffer occupies eight bytes per voxel on each side of the WASM
+boundary while being transferred. Use `scene.calibration()` for the typed
+header descriptor on an open scene. See the [ENVI range
+contract](../formats/envi-sli.md#reusable-range-reads-and-calibration).
 
 ## Scope
 

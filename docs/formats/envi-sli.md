@@ -105,6 +105,51 @@ decodes using only the supplied `SidecarResolver`. With bytes alone, an
 identified ENVI header missing its payload returns `Error::UnsupportedSidecar`.
 An unidentifiable image payload alone returns `Error::UnsupportedFormat`.
 
+## Reusable range reads and calibration
+
+Use the Rust scene API for repeated windows from a seekable companion.
+
+```rust
+use std::path::Path;
+use nirs4all_formats::{open_envi_scene, CubeWindow};
+
+let mut scene = open_envi_scene(Path::new("camera.hdr"))?;
+let calibration = scene.calibration()?.clone();
+let roi = CubeWindow::new(4, Some(6), 15, Some(20));
+let shape = scene.window_shape(&roi)?; // [2, 5, bands]
+let record = scene.read_window(roi)?;
+# Ok::<(), nirs4all_formats::Error>(())
+```
+
+`EnviScene::new` accepts an explicitly paired header and an immutable
+`Read + Seek` companion. On admission, it checks the layout and extent, and
+computes the full binary SHA-256 using at most 1 MiB of scratch space. The
+digest includes any header offset and trailing bytes. If the caller already
+verified the complete digest of the same immutable source,
+`EnviScene::with_verified_sha256` accepts that digest and skips the streaming
+pass.
+
+Once bound, a scene fetches only the stored voxels of each requested half-open
+window in BSQ, BIL or BIP order. Window reads preserve the ordinary decoder's
+C-order output, f64 values (including signed zero), missing voxels, original
+coordinates, metadata and source hashes. The output needs space for the
+selected voxel buffer and coordinates plus up to 1 MiB of scratch space,
+independent of companion size. `window_shape` lets hosts check a memory budget
+before decoding. Browser workers can use [the WASM range
+source](../bindings/wasm.md#range-reads-for-envi-standard).
+
+`read_envi_calibration` reads declared calibration directly from the header.
+`EnviScene::calibration` exposes the same data after scene admission. The
+descriptor carries wavelength, wavelength units, FWHM, data units, separate
+radiance and reflectance gain/offset arrays, a reflectance scale factor and
+the bad-band list. Arrays are in source band order and an absent field is
+`None`. Known wavelength unit aliases are canonicalized. Data units preserve
+their declared spelling. A malformed declared array, scale or band flag
+returns an error naming the field. The reader preserves the encoded
+measurements and leaves applying calibration to the caller. The ordinary
+record schema and its ENVI metadata continue to use their existing fields.
+See the [vendor's header field reference](https://www.nv5geospatialsoftware.com/docs/ENVIHeaderFiles.html).
+
 ## Path-read performance
 
 Three warm-cache runs on Linux x86_64 (WSL2) used the release CLI built with
@@ -127,8 +172,7 @@ Values are medians from GNU `time -f '%e %M'`, with CLI output piped to
 after accounting for the package version and additive ENVI metadata, including
 exact voxel values, axes and full-source provenance hashes.
 
-Path probes now read at most 8,192 primary bytes. The ENVI decoder reads and
-hashes the complete binary source, then decodes only the requested voxels.
-The current selection API covers these operations. Larger file-backed scenes can
-use bounded-memory file access behind the same API. A future remote or lazy
-byte source would need an interface for random reads and full-source hashing.
+The tested CLI path reads at most 8,192 primary bytes during probing and
+reads and hashes the complete binary during decoding. The reusable range
+API described above is a separate entry point with streaming admission and
+exact window-sized I/O on each selection.

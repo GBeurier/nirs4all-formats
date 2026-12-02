@@ -6,6 +6,7 @@
 // `wasm-pack build --target nodejs --release --out-dir pkg-node`.
 
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
@@ -33,9 +34,82 @@ console.log('features:', wasm.features());
   assert.equal(pixels.length, 2);
   assert.deepEqual(cube.signals.spectrum.shape, [1, 2, 32]);
   assert.deepEqual(cube.signals.spectrum.values, pixels.flatMap(pixel => pixel.signals.spectrum.values));
+  cube.signals.spectrum.values = Float64Array.from(cube.signals.spectrum.values);
+  const fd = fs.openSync(path.join(repoRoot(), `samples/envi_sli/${stem}.img`), 'r');
+  const header = sidecars[`${stem}.hdr`];
+  const size = fs.fstatSync(fd).size;
+  let bytesRead = 0;
+  try {
+    const scene = new wasm.EnviRangeScene(`${stem}.hdr`, header, `${stem}.img`, size, (offset, length) => {
+      const result = new Uint8Array(length);
+      bytesRead += fs.readSync(fd, result, 0, length, offset);
+      return result;
+    });
+    try {
+      assert.equal(bytesRead, size, 'admission hashes the source once');
+      assert.deepEqual(Array.from(scene.shape()), [48, 48, 32]);
+      assert.deepEqual(Array.from(scene.windowShape(2, 3, 4, 6)), [1, 2, 32]);
+      assert.equal(bytesRead, size, 'window shape reads no bytes');
+      assert.deepEqual(scene.calibration(), wasm.readEnviCalibration(header));
+      assert.equal(scene.calibration().wavelength[0], 400);
+      assert.throws(() => scene.readWindow(2.5, 3, 4, 6), { code: 'invalid_argument' });
+      assert.throws(() => scene.windowShape(2 ** 32 + 2, 3, 4, 6), { code: 'invalid_argument' });
+      assert.throws(() => scene.readWindow(2, 2, 4, 6), { code: 'invalid_data' });
+      assert.deepEqual(scene.readWindow(2, 3, 4, 6), cube);
+      const [otherCube] = wasm.openWithSidecars(`${stem}.img`, image, sidecars, {
+        rows: [10, 12], cols: [19, 20], single_record: true
+      });
+      otherCube.signals.spectrum.values = Float64Array.from(otherCube.signals.spectrum.values);
+      assert.deepEqual(scene.readWindow(10, 12, 19, 20), otherCube);
+      assert.equal(bytesRead, size + 2 * 1 * 2 * 32 * 2, 'windows read only selected u16 voxels');
+    } finally {
+      scene.free();
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.throws(
+    () => new wasm.EnviRangeScene(`${stem}.hdr`, header, `${stem}.img`, size, () => new Uint8Array()),
+    { code: 'io' }
+  );
+  let verifiedReads = 0;
+  const verified = wasm.EnviRangeScene.withVerifiedSha256(
+    `${stem}.hdr`, header, `${stem}.img`, size,
+    (offset, length) => {
+      verifiedReads += length;
+      return image.subarray(offset, offset + length);
+    },
+    createHash('sha256').update(image).digest()
+  );
+  try {
+    assert.equal(verifiedReads, 0, 'previously verified binding reads no voxels');
+    assert.deepEqual(verified.readWindow(2, 3, 4, 6), cube);
+    assert.equal(verifiedReads, 1 * 2 * 32 * 2);
+  } finally {
+    verified.free();
+  }
   const mat = readSample('samples/matlab/synthetic_nirs_v5.mat');
   assert.throws(() => wasm.openBytes('data.mat', mat, roi), { code: 'unsupported_options' });
   assert.throws(() => wasm.openBytes('data.mat', mat, { row: [0, 1] }), { code: 'invalid_argument' });
+}
+
+// Window typed transport preserves IEEE signed zero and missing voxels.
+{
+  const header = Buffer.from(
+    'ENVI\nfile type = ENVI Standard\nsamples = 2\nlines = 1\nbands = 2\n' +
+    'data type = 4\nbyte order = 1\ninterleave = bip\ndata ignore value = -9999\n'
+  );
+  const image = Buffer.alloc(16);
+  [-0, -9999, Infinity, 42.5].forEach((value, i) => image.writeFloatBE(value, i * 4));
+  const scene = new wasm.EnviRangeScene('bits.hdr', header, 'bits.img', image.length,
+    (offset, length) => image.subarray(offset, offset + length));
+  try {
+    const { values } = scene.readWindow(0, 1, 0, 2).signals.spectrum;
+    assert.ok(values instanceof Float64Array);
+    assert.deepEqual(values, new Float64Array([-0, NaN, NaN, 42.5]));
+  } finally {
+    scene.free();
+  }
 }
 
 // Compiled reader catalog - emitted by the Rust registry, not duplicated in JS.
