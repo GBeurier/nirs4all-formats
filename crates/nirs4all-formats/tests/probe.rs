@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use nirs4all_formats::{builtin_probes, probe_path, Confidence};
+use nirs4all_formats::{builtin_probes, probe_bytes, probe_path, Confidence};
 
 #[test]
 fn probes_committed_jcamp_fixture() {
@@ -492,8 +492,10 @@ fn probes_envi_standard_cube_sidecar() {
 
 #[test]
 fn probes_aviris_erdas_lan_cube() {
-    let probes =
-        probe_path(workspace_file("samples/hyperspectral_cubes/92AV3C.lan")).expect("probe");
+    let probes = probe_path(workspace_file(
+        "samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan",
+    ))
+    .expect("probe");
     assert!(probes.iter().any(|probe| {
         probe.format == "erdas-lan-aviris" && probe.confidence == Confidence::Definite
     }));
@@ -501,8 +503,10 @@ fn probes_aviris_erdas_lan_cube() {
 
 #[test]
 fn probes_aviris_spc_sidecar_without_claiming_galactic_spc() {
-    let probes =
-        probe_path(workspace_file("samples/hyperspectral_cubes/92AV3C.spc")).expect("probe");
+    let probes = probe_path(workspace_file(
+        "samples/hyperspectral_cubes/synthetic/synthetic_aviris.spc",
+    ))
+    .expect("probe");
     assert!(probes.iter().any(|probe| {
         probe.format == "candidate-spc" && probe.confidence == Confidence::Possible
     }));
@@ -590,4 +594,20 @@ fn workspace_file(relative: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(relative)
+}
+
+#[test]
+fn memory_probe_does_not_consult_an_adjacent_envi_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scene.img");
+    let bytes = [0x11, 0x19];
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(
+        path.with_extension("hdr"),
+        b"ENVI\nfile type = ENVI Standard\n",
+    )
+    .unwrap();
+
+    assert_eq!(probe_path(&path).unwrap()[0].format, "envi-standard-cube");
+    assert!(probe_bytes(&path, &bytes).is_empty());
 }

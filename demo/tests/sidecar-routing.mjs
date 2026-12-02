@@ -12,10 +12,7 @@ import vm from "node:vm";
 import test from "node:test";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const app = readFileSync(path.join(root, "demo/app.js"), "utf8");
-// Exercise the actual routing functions without booting the unrelated UI.
-const routing = app.slice(app.indexOf("const fileBaseName ="), app.indexOf("function hintFor("));
-assert.ok(routing.includes("function decodeGroup("));
+const routing = readFileSync(path.join(root, "demo/reader-input.js"), "utf8");
 function pipeline(wasm) {
   const context = vm.createContext({ WASM: wasm, confRank: { definite: 3, likely: 2, possible: 1, no: 0 } });
   vm.runInContext(`${routing}\nglobalThis.api = { groupFiles, decodeGroup, sidecarKeyAliases };`, context);
@@ -116,17 +113,16 @@ test("a declared primary wins over a standalone-readable payload", () => {
   assert.equal(api.decodeGroup(groups[0]).primaryName, "metadata.xml");
 });
 
-test("fallback ENVI and AVIRIS grouping does not merge directories", () => {
-  const wasm = fakeWasm();
-  delete wasm.sidecarRequirements;
-  const api = pipeline(wasm);
+test("undeclared companions remain independent even when the stems match", () => {
+  const api = pipeline(fakeWasm());
+  assert.deepEqual(names(api.groupFiles([buffer("a.img"), buffer("a.hdr")])), [["a.img"], ["a.hdr"]]);
+});
+
+test("a declared nested companion is resolved relative to its primary", () => {
+  const api = pipeline(fakeWasm((name) => name.endsWith(".xml") ? [{path: "parts/data.h5"}] : []));
   assert.deepEqual(names(api.groupFiles([
-    buffer("one/a.img"), buffer("two/a.hdr"), buffer("one/a.hdr"),
-  ])), [["one/a.img", "one/a.hdr"], ["two/a.hdr"]]);
-  assert.deepEqual(names(api.groupFiles([
-    buffer("one/92AV3C.lan"), buffer("two/92AV3GT.GIS"),
-    buffer("one/92AV3C.spc"), buffer("one/92AV3GT.GIS"),
-  ])), [["one/92AV3C.lan", "one/92AV3C.spc", "one/92AV3GT.GIS"], ["two/92AV3GT.GIS"]]);
+    buffer("batch/main.xml"), buffer("batch/parts/data.h5"), buffer("batch/data.h5"),
+  ])), [["batch/main.xml", "batch/parts/data.h5"], ["batch/data.h5"]]);
 });
 
 const wasmModule = process.env.N4F_WASM_MODULE
@@ -174,9 +170,9 @@ test("real WASM ENVI and FGI sidecar decoding handles real extension casing", { 
 test("real WASM AVIRIS retains lowercase GIS references without fabricated aliases", { skip: !wasmAvailable && "nodejs WASM build unavailable" }, () => {
   const api = pipeline(realWasm);
   const groups = api.groupFiles([
-    sample("samples/hyperspectral_cubes/92AV3GT.GIS", "92av3gt.gis"),
-    sample("samples/hyperspectral_cubes/92AV3C.spc", "92AV3C.SPC"),
-    sample("samples/hyperspectral_cubes/92AV3C.lan"),
+    sample("samples/hyperspectral_cubes/synthetic/92AV3GT.GIS", "92av3gt.gis"),
+    sample("samples/hyperspectral_cubes/synthetic/synthetic_aviris.spc", "synthetic_aviris.SPC"),
+    sample("samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan"),
   ]);
   assert.equal(groups.length, 1);
   const records = api.decodeGroup(groups[0]).records;

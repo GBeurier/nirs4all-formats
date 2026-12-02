@@ -13,7 +13,7 @@ from conftest import (
     load_known_skips,
     load_tolerances,
     normalize_records,
-    require_jcamp,
+    require_jcamp_readfile,
     require_nirs4all_formats,
 )
 
@@ -28,7 +28,7 @@ SKIPS = load_known_skips().get("jcamp", {})
 @pytest.mark.parametrize("path", JCAMP_SAMPLES, ids=lambda p: p.name)
 def test_jcamp_records_match_python_jcamp(path: Path) -> None:
     nirs = require_nirs4all_formats()
-    jcamp = require_jcamp()
+    readfile = require_jcamp_readfile()
 
     skip_key = path.name.lower().replace("-", "_").replace(".", "_")
     if skip_key in SKIPS:
@@ -41,9 +41,6 @@ def test_jcamp_records_match_python_jcamp(path: Path) -> None:
     if not records:
         pytest.skip(f"{path.name}: no spectral records emitted")
 
-    readfile = getattr(jcamp, "jcamp_readfile", None) or getattr(jcamp, "readfile", None)
-    if readfile is None:
-        pytest.skip("jcamp reference reader exposes neither jcamp_readfile nor readfile")
     try:
         ref = readfile(str(path))
     except Exception as err:  # noqa: BLE001 — bubble JCAMP errors

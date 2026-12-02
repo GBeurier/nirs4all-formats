@@ -20,6 +20,10 @@ public final class FormatsException extends RuntimeException {
         UNKNOWN_TARGET(6),
         /** The records or options cannot be represented in the target. */
         EXPORT_REFUSED(7),
+        /** The reader cannot apply the requested options. */
+        UNSUPPORTED_OPTIONS(8),
+        /** The format is ambiguous. */
+        AMBIGUOUS_FORMAT(9),
         /** An internal error of the native library. */
         INTERNAL(99);
 

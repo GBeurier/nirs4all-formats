@@ -1,6 +1,6 @@
 # ANDI MS / `.cdf` (NetCDF chromatography)
 
-ASTM E1947 ANDI MS — the chromatography-MS standard. Listed in `FORMATS.md` §3 as the **chromatography**, not NIR/FTIR standard. Included here so the NIRS loader can detect and refuse cleanly.
+ASTM E1947 ANDI MS chromatography fixture. See the [deliberate refusal profile](../../docs/formats/andi-ms.md).
 
 ## Samples
 

@@ -43,10 +43,24 @@ pub use software::{software_catalog, SoftwareProfile};
 pub enum WriteError {
     /// The identifier is neither a writer nor a software profile.
     UnknownTarget(String),
-    /// The records or options cannot be represented in the target.
+    /// A supplied record violates the normalized record contract.
+    InvalidRecord(nirs4all_formats_core::Error),
+    /// Valid records or options cannot be represented in the target.
     Refused(String),
     /// A produced file could not be saved.
     Io { path: PathBuf, message: String },
+}
+
+impl WriteError {
+    /// Stable machine-readable category for planning and writing failures.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownTarget(_) => "unknown_target",
+            Self::InvalidRecord(_) => "invalid_data",
+            Self::Refused(_) => "export_refused",
+            Self::Io { .. } => "io",
+        }
+    }
 }
 
 impl fmt::Display for WriteError {
@@ -56,6 +70,7 @@ impl fmt::Display for WriteError {
                 f,
                 "unknown export target '{target}'; see writer_catalog() and software_catalog()"
             ),
+            Self::InvalidRecord(error) => error.fmt(f),
             Self::Refused(message) => write!(f, "export refused: {message}"),
             Self::Io { path, message } => {
                 write!(f, "cannot save {}: {message}", path.display())
@@ -315,6 +330,8 @@ pub fn write_records(
             return Err(refused("extension must be 1 to 8 ASCII letters or digits"));
         }
     }
+
+    SpectralRecord::validate_all(records).map_err(WriteError::InvalidRecord)?;
 
     let profile = software_catalog()
         .iter()

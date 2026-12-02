@@ -1,9 +1,7 @@
 #!/bin/sh
 # Generate a SELF-CONTAINED src/rust/ tree for the nirs4allformats.lite R
-# package (the SMALLER variant — full MINUS the Parquet/Arrow reader). It keeps
-# HDF5/netCDF, MATLAB and every core reader; only the Parquet/Arrow reader (the
-# single biggest dependency) is dropped. The default / complete sibling is
-# bindings/r/nirs4allformats.
+# package. It keeps HDF5/netCDF, MATLAB and core readers. The complete sibling
+# at bindings/r/nirs4allformats also builds Parquet/Arrow and OpenSpecy RDS.
 #
 # The package is an extendr (Rust) binding. Its src/rust/Cargo.toml reaches the
 # workspace core crates via RELATIVE paths `../../../../../crates/...`, which
@@ -117,7 +115,7 @@ done
 sed 's|../../vendor/|../../patched-readers/|g' "$VENDORED/nirs4all-formats/Cargo.toml" > "$VENDORED/nirs4all-formats/Cargo.toml.tmp"
 mv "$VENDORED/nirs4all-formats/Cargo.toml.tmp" "$VENDORED/nirs4all-formats/Cargo.toml"
 
-# 1a. LITE build — full MINUS Parquet. Rewrite the vendored facade manifest so it
+# 1a. LITE build. Rewrite the vendored facade manifest so it
 #     keeps the HDF5/netCDF + MATLAB readers but NOT the Parquet/Arrow one, and
 #     drop the test-only [dev-dependencies]. The staticlib (see [dependencies]
 #     below) already requests the facade with
@@ -138,8 +136,8 @@ mv "$VENDORED/nirs4all-formats/Cargo.toml.tmp" "$VENDORED/nirs4all-formats/Cargo
 #     What is KEPT: every fmt-hdf5 / fmt-matlab optional dep (hdf5-reader,
 #     netcdf-reader, chrono, matfile, lzma-rs, rds2rust) and the real
 #     `fmt-hdf5`/`fmt-matlab` feature mappings, so those readers COMPILE for real.
-#     Only the Parquet reader is excluded; its `#[cfg(not(feature="fmt-parquet"))]`
-#     graceful-degradation stub stays active and returns an actionable error.
+#     The Parquet stub stays active and returns a diagnostic that names the
+#     complete package. The OpenSpecy feature is disabled.
 PARQUET_OPTIONAL_DEPS="parquet zstd arrow-array arrow-schema bytes"
 if command -v python3 >/dev/null 2>&1; then
     echo "nirs4allformats.lite configure: trimming the Parquet reader + test-only dev-dependencies from the vendored facade manifest (keeping HDF5/netCDF + MATLAB)"
@@ -200,13 +198,12 @@ for ln in lines:
             continue
     out.append(ln)
 
-# Re-emit the [features] table verbatim EXCEPT drop fmt-parquet from formats-all
-# and reduce default to [] (so vendoring the facade member never activates
-# Parquet). Keep fmt-hdf5 / fmt-matlab and their dep: mappings, and keep
-# fmt-parquet as an empty feature so the cfg gates still resolve.
+# Keep HDF5/netCDF and MATLAB in formats-all and set default to [] so vendoring
+# the facade never activates Parquet. Retain the fmt-parquet feature name so
+# the cfg gates still resolve.
 def rewrite_features(orig):
     table = ["[features]",
-             "# LITE build: full MINUS Parquet. default reduced to [] and",
+             "# LITE build: excludes Parquet and OpenSpecy. default reduced to [] and",
              "# fmt-parquet emptied + dropped from formats-all so cargo never",
              "# vendors the Arrow/Parquet/zstd closure; fmt-hdf5 / fmt-matlab keep",
              "# their real readers. The complete build (nirs4allformats) ships the",
@@ -305,7 +302,7 @@ name = "nirs4allformats_r"
 
 [dependencies]
 extendr-api = { version = "0.9", default-features = false }
-# LITE build: full MINUS Parquet. `default-features = false` drops the facade's
+# LITE build: excludes Parquet and OpenSpecy. `default-features = false` drops the facade's
 # `formats-all` meta-feature; the explicit `fmt-hdf5` + `fmt-matlab` features
 # re-enable the HDF5/netCDF and MATLAB readers (matfile + lzma-rs, hdf5-reader +
 # netcdf-reader + chrono), while `fmt-parquet` stays OFF — so the Arrow/Parquet/

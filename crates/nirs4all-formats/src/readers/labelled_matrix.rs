@@ -193,7 +193,7 @@ pub(super) fn records(
                 vec![]
             },
         };
-        record.validate()?;
+        record.validate_envelope()?;
         records.push(record);
     }
     Ok(records)

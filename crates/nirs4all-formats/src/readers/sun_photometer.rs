@@ -392,7 +392,7 @@ fn read_microtops_man_ascii_records(
                         "file",
                     )?,
                 );
-                record.validate()?;
+                record.validate_envelope()?;
             }
         }
 

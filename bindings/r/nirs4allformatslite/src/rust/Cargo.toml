@@ -1,6 +1,6 @@
 [package]
 name = "nirs4allformats-r"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.88"
 resolver = "3"
@@ -12,7 +12,7 @@ name = "nirs4allformats_r"
 
 [dependencies]
 extendr-api = { version = "0.9", default-features = false }
-# LITE build: full MINUS Parquet. `default-features = false` drops the facade's
+# LITE build: excludes Parquet and OpenSpecy. `default-features = false` drops the facade's
 # `formats-all` meta-feature; the explicit `fmt-hdf5` + `fmt-matlab` features then
 # re-enable the HDF5/netCDF and MATLAB readers, while `fmt-parquet` stays OFF so
 # the Arrow/Parquet/zstd closure (the single biggest dependency) is never pulled.

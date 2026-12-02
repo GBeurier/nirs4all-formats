@@ -6,8 +6,8 @@ use nirs4all_formats_core::{
 };
 
 use crate::readers::util::{
-    metadata_from_pairs, normalize_key, parse_number, read_bytes, record_from_signals,
-    signal_type_from_label, text_lossy_from_bytes,
+    measurement_line, metadata_from_pairs, normalize_key, parse_number, read_bytes,
+    record_from_signals, signal_type_from_label, text_lossy_from_bytes,
 };
 use crate::Reader;
 
@@ -94,14 +94,16 @@ impl Reader for SvcSigReader {
         let mut reference = Vec::new();
         let mut target = Vec::new();
         let mut reflectance = Vec::new();
-        for line in lines.iter().skip(data_idx + 1) {
-            let numbers: Vec<f64> = line.split_whitespace().filter_map(parse_number).collect();
-            if numbers.len() >= 4 {
-                axis.push(numbers[0]);
-                reference.push(numbers[1]);
-                target.push(numbers[2]);
-                reflectance.push(numbers[3]);
+        let labels = ["wavelength", "reference", "target", "reflectance"];
+        for (index, line) in lines.iter().enumerate().skip(data_idx + 1) {
+            if line.trim().is_empty() {
+                continue;
             }
+            let values = measurement_line("SIG", index + 1, line, &labels)?;
+            axis.push(values[0]);
+            reference.push(values[1]);
+            target.push(values[2]);
+            reflectance.push(values[3]);
         }
         let mut signals = BTreeMap::new();
         for (name, values, signal_type, unit) in [

@@ -82,6 +82,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 320, height: 844 
   const statuses = await page.$$eval("#fmt-body .st", (ns) => ns.map((n) => n.textContent.trim()));
   assert(statuses[0] === "Supported" && statuses.at(-1) !== "Supported", statuses.join());
   assert((await names()).length === original.length, "rows lost by sorting");
+  await page.fill("#fmt-search", "Raman Open Database");
+  assert((await names()).join() === "Raman Open Database", "the generated catalogue must include the ROD profile");
+  await page.click('#fmt-legend [data-st="supported"]');
+  assert((await names()).length === 0, "the status filter must intersect the name filter");
+  await page.click('#fmt-legend [data-st="supported"]');
+  await page.fill("#fmt-search", "");
+  assert((await names()).length === original.length, "clearing filters must restore the catalogue");
 
   await page.setInputFiles("#file", path.join(demo, "..", "samples", "ocean_optics", "whiteref.ProcSpec"));
   await page.waitForSelector("#convert-panel");

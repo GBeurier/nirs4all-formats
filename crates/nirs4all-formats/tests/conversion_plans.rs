@@ -70,7 +70,7 @@ fn record(signals: Vec<(&str, SpectralArray)>, format: &str) -> SpectralRecord {
             reader_version: "0".to_string(),
             sources: vec![SourceFile::from_bytes("a.dat", b"", "primary")],
             parsed_at_utc: None,
-            record_schema_version: "1".to_string(),
+            record_schema_version: nirs4all_formats_core::RECORD_SCHEMA_VERSION.to_string(),
             warnings: Vec::new(),
         },
         quality_flags: Vec::new(),

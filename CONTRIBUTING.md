@@ -1,115 +1,38 @@
 # Contributing to nirs4all-formats
 
-Thanks for your interest in improving nirs4all-formats — the Rust-first, low-level
-reader library for NIRS and spectroscopy file formats.
+## Submit a format for reverse engineering
 
-There are two ways to help, and **you do not need to write code for either**:
+**[Open the format request and attach files on GitHub](https://github.com/GBeurier/nirs4all-formats/issues/new?template=01-request-format.yml).** We use the request to identify the format and develop its reader locally. You can submit a request without writing code.
 
-- **Open an issue** — request a format, share sample files, report a bug, or
-  ask for a binding.
-- **Send a pull request** — add or harden a reader, fix a bug, or improve the
-  docs.
+Attach a shareable original file with any companions, preferably as one ZIP that preserves names and directories. A vendor export of the same acquisition, the instrument and software version, units and a few known values help us verify the result. For hyperspectral images, include the header and, if available, the dimensions, a known pixel spectrum and any spatial reference or labels. GitHub issues are public. Describe confidential files without posting them. State the source and redistribution terms of public samples.
 
-## Open an issue (no code needed)
+Use the [other issue forms](https://github.com/GBeurier/nirs4all-formats/issues/new/choose) for an existing reader defect, extra reference samples or a binding request.
 
-Use the [issue forms](https://github.com/GBeurier/nirs4all-formats/issues/new/choose):
+## Add a reader in a local checkout
 
-| You want to… | Use the form |
-|---|---|
-| Ask for a format we don't read yet | **📡 Request a new format** |
-| Share real files so we can build/validate a reader | **🧪 Provide reference files / samples** |
-| Report a file that is misread, refused, or crashes | **🐞 Report a reader / library error** |
-| Ask for a binding in another language | **🔌 Request a language binding** |
+1. Reproduce the input with the CLI from the repository root. Start with a working example, then substitute your file.
 
-Before opening an issue, please skim the
-[supported-format catalogue](docs/SUPPORTED_FORMATS.md): your format may already
-be covered, sometimes through a generic CSV/Excel reader.
+   ```bash
+   cargo run -p nirs4all-formats-cli -- probe samples/jcamp_dx/TESTSPEC.DX
+   cargo run -p nirs4all-formats-cli -- read-json samples/jcamp_dx/TESTSPEC.DX
+   ```
 
-### Sharing sample files
+2. Choose a small fixture and a reference. Store a redistributable original or synthetic example in `samples/<format>/` with its source and license. Use `samples_local/` for restricted originals. Capture expected arrays, axes, units, metadata and source identities from the same acquisition.
+3. Implement `Reader` under `crates/nirs4all-formats/src/readers/`. Inspect `svc_sig.rs` for a single-file text reader or `foss_nsas_da.rs` for a reader with an optional companion. Use content evidence for sniffing. Share the decoder between path and memory, declare companions in the owner, and preserve each signal's native axis, quality and provenance. Return an explicit error for unsupported inputs and options.
+4. Add `module_name => ReaderType,` to `register_readers!` in `readers/mod.rs` with the same feature gate as its dependencies. The CLI and bindings use the compiled registry. A heavy optional reader must also build cleanly when its feature is disabled.
+5. Add a focused integration test under `crates/nirs4all-formats/tests/`. Exercise discovery, path/bytes/companion behavior, a malformed or truncated input, and the expected decoded values. Use an independent reference when available. Describe unverified variants in the format page. See [Conformance](docs/CONFORMANCE.md) for tolerances, subprocess references and golden review.
+6. Write the format page under `docs/formats/`, link it in `docs/index.md`, and update the [format catalogue](docs/SUPPORTED_FORMATS.md). Record the validated variant, required companions and known refusals. Regenerate the browser catalogue with `python demo/gen_formats.py`.
 
-Real reference files are the single biggest unblocker. The most useful bundle
-contains, for the same scan:
-
-- the **original raw file** (in its native format, not converted);
-- a **human-readable export** from the vendor software (CSV / TXT / XLSX /
-  JCAMP-DX…) so we can cross-check decoded values;
-- the **instrument model** and **software version**;
-- the **measurement mode** (raw counts, absorbance, reflectance, transmittance,
-  radiance, irradiance);
-- a few **control values** (e.g. first/last wavelength and value).
-
-Data may be anonymised — keep the original format and the structural metadata
-intact. Only share files you have the right to share. Redistributable fixtures
-live under [`samples/`](samples/) with their source and license recorded;
-private files can be kept local under `samples_local/`.
-
-## The one rule that shapes everything: parsers live only in Rust
-
-The Rust core (`crates/`) is the single source of truth. Bindings
-(`bindings/python`, `bindings/r`, `bindings/wasm`) and the C ABI **must not**
-reimplement any format parsing — they decode through the registry and convert
-the resulting `SpectralRecord`s into idiomatic shapes. **A new format is always
-a new Rust reader.**
-
-Non-goals: no chemometrics/modelling, no GUI, no parser logic in bindings, and
-no GPL reference reader linked into the MIT runtime core (GPL readers are used
-only for conformance, isolated behind subprocesses).
-
-## Send a pull request
-
-### Set up
+For example, the NSAS reader's focused test and the reduced-feature build run with:
 
 ```bash
-. "$HOME/.cargo/env"
-cargo test --workspace
-cargo run -p nirs4all-formats-cli -- probe samples/jcamp_dx/TESTSPEC.DX
+cargo test -p nirs4all-formats --test foss_nsas_da
+cargo build -p nirs4all-formats --no-default-features
+cargo fmt --all --check
 ```
 
-### Adding or validating a format
-
-A reader is **not** accepted just because it parses one file. Acceptance
-requires the sniffer, normalized output, metadata, provenance, warnings,
-adversarial behaviour (truncation/corruption) **and** a reference-loader
-comparison, all documented and tested. The trail to follow:
-
-1. Place the sample under `samples/` (redistributable) or `samples_local/`
-   (private), and record its source and license in the relevant sample README.
-2. Create the reader at `crates/nirs4all-formats/src/readers/<fmt>.rs`, wire it into
-   `readers/mod.rs` (`pub mod` + `pub use`, with `#[cfg(feature = "…")]` if it is
-   HDF5/MATLAB/Parquet-backed), and register it in the `readers()` list in
-   `registry.rs`.
-3. Add or update the format page under [`docs/formats/`](docs/formats/) and the
-   [`docs/SUPPORTED_FORMATS.md`](docs/SUPPORTED_FORMATS.md) catalogue.
-4. Update [`docs/FORMAT_MATRIX.md`](docs/FORMAT_MATRIX.md) (and
-   [`docs/IMPLEMENTATION_DASHBOARD.md`](docs/IMPLEMENTATION_DASHBOARD.md) when
-   the status changes materially).
-5. Add probe/read/golden tests and any reference-reader comparison that is
-   legally usable. See [`docs/CONFORMANCE.md`](docs/CONFORMANCE.md).
-
-### Before you commit: the green gate
-
-The authoritative pre-commit sequence lives in
-[`docs/STATUS.md`](docs/STATUS.md) under *Last Green Gate* (fmt, test, clippy,
-no-default-features build, wasm build, per-binding clippy, Python/R/WASM tests,
-docs build, `git diff --check`). CI (`.github/workflows/ci.yml`) mirrors a
-subset. Run the green gate locally and update `docs/STATUS.md` after it passes.
-
-Golden summaries are re-blessed after a reviewed change with:
-
-```bash
-NIRS4ALL_FORMATS_ACCEPT_GOLDENS=1 cargo test -p nirs4all-formats --test goldens
-```
-
-## Code style
-
-- `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`
-  must be clean (warnings are errors).
-- Keep the core dependency-light; gate heavy decoders (HDF5, MATLAB, Parquet)
-  behind their Cargo features so the no-default-features and `wasm32` builds
-  keep working.
+Substitute your test target in the first command. Before submitting, run the affected tests with their actual features. A reader PR describes the instrument/variant, reference comparison, fixture rights, and any change to existing records or API. The maintainer runs the wider [release checks](docs/maintenance/quality_gates.md) for the frozen batch.
 
 ## License
 
-nirs4all-formats is dual-licensed under `CeCILL-2.1 OR AGPL-3.0-or-later`.
-By contributing, you agree that your contributions are licensed under the same
-terms. Fixture licenses are documented per format under `samples/`.
+Contributions use the project license, `CECILL-2.1 OR AGPL-3.0-or-later`. Document third-party fixture licenses separately. External reference readers with incompatible licenses run in isolated conformance processes.

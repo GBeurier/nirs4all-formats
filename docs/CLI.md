@@ -27,8 +27,7 @@ be repeated and `--pixels-file PATH` reads one `ROW,COL` pair per non-empty
 non-`#` line; both forms preserve caller order and allow duplicates.
 Rectangular and sparse selections cannot be combined in the same call. These
 options currently apply to ENVI Standard and ERDAS LAN / AVIRIS cube readers.
-This command is currently also the transport used by the Python bridge while
-the native extension/C ABI bindings are being filled in.
+The installed Python extension calls the Rust registry directly.
 
 `scan` recursively walks a directory (or a single file) and prints one line
 per visited entry with status `parsed` / `error` / `unsupported`, an end

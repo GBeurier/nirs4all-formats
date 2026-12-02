@@ -24,6 +24,12 @@ PSR-3500 family; SR-series firmware variants remain under-sampled.
   the remaining columns are value channels (DN reference/target, `Reflect. %`
   or `Reflect. [1.0]`).
 - The numeric block follows, one wavelength per row.
+  Each row must match the column header. Tab-separated rows preserve field
+  positions and whitespace-separated rows are also supported. Blank lines
+  are allowed. The explicit IEEE `NaN` marker in a signal column preserves
+  the row and marks only that measurement missing. Empty fields, extra
+  columns, bad values and non-finite wavelengths are refused with the
+  source line and field.
 
 ## What nirs4all-formats extracts
 

@@ -8,8 +8,8 @@ Rust. There are two layers: raw access and the lossless object model.
 Records exactly as the Rust core emits them, as plain dicts:
 
 - `open_records(path)`: normalized records as Python dictionaries;
-- `open_bytes(name, payload)`: decode in-memory bytes (sidecar formats raise
-  `UnsupportedSidecar`);
+- `open_bytes(name, payload)`: decode in-memory bytes. An identified input
+  missing a required companion raises an `OSError` with `code="unsupported_sidecar"`.
 - `open_with_sidecars(name, payload, sidecars)`: decode bytes plus a
   `{name: bytes}` map of companion files;
 - `probe_path(path)`: ordered candidate readers without a full parse;
@@ -19,7 +19,7 @@ Records exactly as the Rust core emits them, as plain dicts:
 
 ## Lossless object model
 
-`open_recordset(path, single_record=False)` returns a `SpectralRecordSet`, a
+`open_recordset(path)` returns a `SpectralRecordSet`, a
 faithful mirror of the
 Rust `SpectralRecord`: every signal, its N-dimensional `shape`/`dims`, the
 spectral `axis`, per-dimension `coords`, full `metadata` and `provenance`.
@@ -28,9 +28,18 @@ Nothing is reshaped, aligned or dropped. The dataclasses are `SpectralRecordSet`
 `SpectralArray.values` is reshaped to `shape` (C-order); `SpectralArray.to_xarray()`
 returns a labelled `xarray.DataArray` when xarray is installed.
 
+`open_records`, `open_recordset`, `open_bytes` and `open_with_sidecars` accept
+the keyword options `rows=(start, end)`, `cols=(start, end)`, `pixels` and
+`single_record`. Window bounds are half-open and an end of `None` reaches the
+edge of the scene. The sparse `pixels` option accepts an ordered sequence of
+absolute `(row, col)` pairs and retains duplicates. Windows and sparse pixels
+are mutually exclusive. The [hyperspectral profile](../DATA_MODEL.md#hyperspectral-record-profile)
+specifies the selection and alignment contract.
+
 `single_record=True` asks the cube readers (ENVI Standard, AVIRIS/ERDAS LAN)
 to emit one N-dimensional record (`dims = ["row", "col", "x"]`, with `row`/`col`
-coordinates) instead of one record per pixel — preserving the spatial grid.
+coordinates) instead of one record per pixel. Dense records require a full
+scene or a rectangular window.
 Projecting such a record (`to_numpy`, `to_sklearn`, …) flattens `row`/`col`
 back into samples, so you still get `X[n_pixels, n_bands]` for modelling.
 
@@ -61,9 +70,11 @@ record missing a selected signal contributes a NaN-filled row.
 ## Transport
 
 - native PyO3 extension (`_native`) built by maturin is used when present;
-- otherwise the bridge calls `nirs4all-formats read-json`; `NIRS4ALL_FORMATS_CLI` can
+- for path reads, the bridge otherwise calls `nirs4all-formats read-json` with
+  the cube options. `NIRS4ALL_FORMATS_CLI` can
   point to a prebuilt binary, and in a source checkout it falls back to
-  `cargo run -p nirs4all-formats-cli`.
+  `cargo run -p nirs4all-formats-cli`;
+- bytes and bytes-plus-companions reads require the native extension.
 
 ## Examples
 
@@ -79,7 +90,7 @@ X, axis = rs.to_numpy(signal="reflectance")   # (X[n_samples, n_features], axis)
 df      = rs.to_pandas()                        # wide frame for inspection/export
 ```
 
-Read a hyperspectral cube without materialising the whole scene:
+Select part of an ENVI Standard cube:
 
 ```python
 # Rectangular ROI window (half-open) or an ordered sparse pixel list
@@ -87,10 +98,10 @@ roi    = nio.open_records("cube.hdr", rows=(10, 20), cols=(30, 40))
 sparse = nio.open_records("cube.hdr", pixels=[(10, 20), (11, 21)])
 
 # Keep the spatial grid as one N-dimensional record, then project
-grid   = nio.open_recordset("cube.hdr", single_record=True)
-arr    = grid[0].signals["reflectance"]
+grid   = nio.open_recordset("cube.hdr", rows=(10, 20), cols=(30, 40), single_record=True)
+arr    = grid.records[0].signals["spectrum"]
 cube   = arr.to_xarray()                        # dims ("row", "col", "x")
-X, ax  = grid.to_numpy(signal="reflectance")    # row/col flattened into samples
+X, ax  = grid.to_numpy(signal="spectrum")       # row/col flattened into samples
 ```
 
 Decode in memory (e.g. an upload), routing sidecar formats explicitly:

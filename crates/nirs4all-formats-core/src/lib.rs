@@ -13,6 +13,7 @@ pub mod xlsx_cells;
 pub use error::{Error, Result};
 pub use model::{
     AxisKind, AxisOrder, Provenance, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
+    RECORD_SCHEMA_VERSION,
 };
 pub use sidecar::SidecarResolver;
 pub use signal::SignalType;

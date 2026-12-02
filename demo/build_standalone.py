@@ -168,6 +168,14 @@ def main() -> int:
     html = inline_assets(index, HERE)
     html = replace_once(html, UI_CSS_MARKER, ui_style)
     html = replace_once(html, UI_JS_MARKER, ui_blob)
+    # Embed the same local component scripts in document order in offline builds.
+    for source in re.findall(r'<script src="\./([a-z-]+\.js)" defer></script>', index):
+        if source == "app.js":
+            continue
+        component = (HERE / source).read_text()
+        refuse_closers(source, component, "</script")
+        script_tag = f'<script src="./{source}" defer></script>'
+        html = replace_once(html, script_tag, "<script>\n" + component + "\n</script>")
     html = replace_once(html, marker, blob)
     # The verbatim notice texts may mention vendor/ui/ in prose; only a reference outside them is a load.
     if "vendor/ui" in html.replace(notices, ""):

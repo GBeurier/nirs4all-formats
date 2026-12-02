@@ -245,7 +245,7 @@ fn parse_wit_pr06(path: &Path, bytes: &[u8], reader: &str) -> Result<Vec<Spectra
                 provenance: provenance(FORMAT, reader, source.clone(), warnings.clone()),
                 quality_flags: Vec::new(),
             };
-            record.validate()?;
+            record.validate_envelope()?;
             records.push(record);
         }
     }

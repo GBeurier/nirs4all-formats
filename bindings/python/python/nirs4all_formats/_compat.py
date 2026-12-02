@@ -13,17 +13,25 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
-try:  # native PyO3 extension built by maturin
-    from . import _native  # type: ignore[attr-defined]
+_native: ModuleType | None
+try:
+    _native = import_module("._native", __package__)
 except ImportError:  # pragma: no cover - fallback when the wheel was not built
-    _native = None  # type: ignore[assignment]
+    _native = None
 
 
 def open_records(
-    path: str | Path, *, single_record: bool = False
+    path: str | Path,
+    *,
+    rows: tuple[int, int | None] | None = None,
+    cols: tuple[int, int | None] | None = None,
+    pixels: Sequence[tuple[int, int]] | None = None,
+    single_record: bool = False,
 ) -> list[dict[str, Any]]:
     """Read a file through the Rust backend and return normalized records.
 
@@ -32,19 +40,41 @@ def open_records(
     """
 
     if _native is not None:
-        records = _native.open_path(str(path), single_record=single_record)
+        records = _native.open_path(
+            str(path), rows=rows, cols=cols, pixels=pixels, single_record=single_record
+        )
         if not isinstance(records, list):
-            raise RuntimeError("native reader returned a non-list payload")
+            raise TypeError("native reader returned a non-list payload")
         return [record for record in records if isinstance(record, dict)]
 
-    raw = _run_rust_reader(path, single_record=single_record)
+    args = ["read-json", str(path)]
+    for flag, bounds in (("--rows", rows), ("--cols", cols)):
+        if bounds is not None:
+            start, end = bounds
+            args.extend([flag, f"{start}:{'' if end is None else end}"])
+    if pixels is not None:
+        if len(pixels) == 0:
+            raise ValueError("pixels must contain at least one coordinate")
+        for row, col in pixels:
+            args.extend(["--pixel", f"{row},{col}"])
+    if single_record:
+        args.append("--single-record")
+    raw = _run_rust_reader_command(args)
     records = json.loads(raw)
     if not isinstance(records, list):
-        raise RuntimeError("Rust reader returned a non-list JSON payload")
+        raise TypeError("Rust reader returned a non-list JSON payload")
     return [record for record in records if isinstance(record, dict)]
 
 
-def open_bytes(name: str | Path, payload: bytes) -> list[dict[str, Any]]:
+def open_bytes(
+    name: str | Path,
+    payload: bytes,
+    *,
+    rows: tuple[int, int | None] | None = None,
+    cols: tuple[int, int | None] | None = None,
+    pixels: Sequence[tuple[int, int]] | None = None,
+    single_record: bool = False,
+) -> list[dict[str, Any]]:
     """Read raw bytes through the native Rust backend.
 
     `name` is the input file name (used for extension sniffing and
@@ -59,9 +89,11 @@ def open_bytes(name: str | Path, payload: bytes) -> list[dict[str, Any]]:
             "open_bytes requires the native PyO3 extension. Reinstall the wheel "
             "via `maturin develop` or `pip install nirs4all-formats`."
         )
-    records = _native.open_bytes(str(name), payload)
+    records = _native.open_bytes(
+        str(name), payload, rows=rows, cols=cols, pixels=pixels, single_record=single_record
+    )
     if not isinstance(records, list):
-        raise RuntimeError("native open_bytes returned a non-list payload")
+        raise TypeError("native open_bytes returned a non-list payload")
     return [record for record in records if isinstance(record, dict)]
 
 
@@ -69,6 +101,11 @@ def open_with_sidecars(
     name: str | Path,
     payload: bytes,
     sidecars: Mapping[str, bytes],
+    *,
+    rows: tuple[int, int | None] | None = None,
+    cols: tuple[int, int | None] | None = None,
+    pixels: Sequence[tuple[int, int]] | None = None,
+    single_record: bool = False,
 ) -> list[dict[str, Any]]:
     """Read bytes plus a mapping of sidecar names to byte payloads.
 
@@ -83,9 +120,17 @@ def open_with_sidecars(
             "open_with_sidecars requires the native PyO3 extension. Reinstall "
             "the wheel via `maturin develop` or `pip install nirs4all-formats`."
         )
-    records = _native.open_with_sidecars(str(name), payload, dict(sidecars))
+    records = _native.open_with_sidecars(
+        str(name),
+        payload,
+        dict(sidecars),
+        rows=rows,
+        cols=cols,
+        pixels=pixels,
+        single_record=single_record,
+    )
     if not isinstance(records, list):
-        raise RuntimeError("native open_with_sidecars returned a non-list payload")
+        raise TypeError("native open_with_sidecars returned a non-list payload")
     return [record for record in records if isinstance(record, dict)]
 
 
@@ -95,13 +140,13 @@ def probe_path(path: str | Path) -> list[dict[str, Any]]:
     if _native is not None:
         probes = _native.probe_path(str(path))
         if not isinstance(probes, list):
-            raise RuntimeError("native probe_path returned a non-list payload")
+            raise TypeError("native probe_path returned a non-list payload")
         return [probe for probe in probes if isinstance(probe, dict)]
 
     raw = _run_rust_reader_command(["probe", str(path)])
     probes = json.loads(raw)
     if not isinstance(probes, list):
-        raise RuntimeError("probe returned a non-list payload")
+        raise TypeError("probe returned a non-list payload")
     return [probe for probe in probes if isinstance(probe, dict)]
 
 
@@ -128,7 +173,7 @@ def walk_path(
             include_unsupported=include_unsupported,
         )
         if not isinstance(entries, list):
-            raise RuntimeError("native walk_path returned a non-list payload")
+            raise TypeError("native walk_path returned a non-list payload")
         return [entry for entry in entries if isinstance(entry, dict)]
 
     args = ["scan", str(path)]
@@ -145,7 +190,7 @@ def walk_path(
     payload = json.loads(raw)
     entries = payload.get("entries") if isinstance(payload, Mapping) else None
     if not isinstance(entries, list):
-        raise RuntimeError("scan returned no entries array")
+        raise TypeError("scan returned no entries array")
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
@@ -160,7 +205,7 @@ def export_targets() -> dict[str, list[dict[str, Any]]]:
 
     targets = _require_writer().export_targets()
     if not isinstance(targets, dict):
-        raise RuntimeError("native export_targets returned a non-dict payload")
+        raise TypeError("native export_targets returned a non-dict payload")
     return targets
 
 
@@ -187,7 +232,7 @@ def write_records(
 
     output = _require_writer().write_records(list(records), target, options)
     if not isinstance(output, dict):
-        raise RuntimeError("native write_records returned a non-dict payload")
+        raise TypeError("native write_records returned a non-dict payload")
     return output
 
 
@@ -221,7 +266,7 @@ def plan_conversion(
 
     plan = _require_writer().plan_conversion(list(records), target, options)
     if not isinstance(plan, dict):
-        raise RuntimeError("native plan_conversion returned a non-dict payload")
+        raise TypeError("native plan_conversion returned a non-dict payload")
     return plan
 
 
@@ -254,7 +299,7 @@ def convert_path(
     }
 
 
-def _require_writer() -> Any:
+def _require_writer() -> ModuleType:
     if _native is None:
         raise RuntimeError(
             "exports require the native PyO3 extension. Reinstall the wheel "
@@ -263,24 +308,18 @@ def _require_writer() -> Any:
     return _native
 
 
-def _run_rust_reader(path: str | Path, *, single_record: bool = False) -> str:
-    args = ["read-json", str(path)]
-    if single_record:
-        args.append("--single-record")
-    return _run_rust_reader_command(args)
-
-
 def _run_rust_reader_command(args: Sequence[str]) -> str:
     command = _reader_command()
     process = subprocess.run(
         [*command, *args],
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
     if process.returncode != 0:
-        raise RuntimeError(process.stderr.strip() or f"Rust reader failed with {process.returncode}")
+        raise RuntimeError(
+            process.stderr.strip() or f"Rust reader failed with {process.returncode}"
+        )
     return process.stdout
 
 

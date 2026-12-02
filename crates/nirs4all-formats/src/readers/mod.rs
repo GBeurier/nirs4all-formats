@@ -1,129 +1,90 @@
-#[cfg(feature = "fmt-hdf5")]
-pub mod allotrope_adf;
-pub mod allotrope_asm;
-pub mod animl;
-pub mod asd;
-pub mod avantes_ascii;
-pub mod avantes_binary;
-pub mod bruker_dpt;
-pub mod bruker_opus;
-pub mod buchi_nircal;
-pub mod csv_like;
-pub mod digitalsurf;
-pub mod envi_sli;
-pub mod erdas_lan;
-pub mod excel;
-// Graceful-degradation stubs for readers excluded from a feature-trimmed build.
-// Compiled only when at least one heavy reader feature is OFF; with the full
-// `formats-all` default every reader exists and no stub is needed.
-#[cfg(not(all(feature = "fmt-hdf5", feature = "fmt-matlab", feature = "fmt-parquet")))]
-pub mod excluded_stubs;
-#[cfg(feature = "fmt-hdf5")]
-pub mod fgi_xml;
-pub mod foss_nsas_da;
-pub mod foss_winisi;
-pub mod galactic_spc;
-pub mod hamamatsu_img;
-#[cfg(feature = "fmt-hdf5")]
-pub mod hdf5;
-#[cfg(feature = "fmt-hdf5")]
-pub mod hdf5_helpers;
-pub mod horiba_labspec;
-pub mod jasco_jws;
-pub mod jcamp;
-mod labelled_matrix;
-#[cfg(feature = "fmt-matlab")]
-pub mod matlab;
-pub mod msa;
-pub mod mzml;
-#[cfg(feature = "fmt-hdf5")]
-pub mod netcdf;
-pub mod nicolet_omnic;
-pub mod numpy;
-pub mod ocean_optics;
-#[cfg(feature = "fmt-openspecy")]
-pub mod openspecy;
-#[cfg(feature = "fmt-parquet")]
-pub mod parquet;
-pub mod perkin_elmer;
-pub mod pp_systems;
-pub mod renishaw_wdf;
-pub mod rod;
-pub mod scio_csv;
-pub mod sed;
-pub mod siware_api;
-pub mod spectral_matrix;
-pub mod spectral_table;
-pub mod sun_photometer;
-pub mod svc_sig;
-pub mod trivista_tvf;
-pub mod unscrambler;
-pub mod usgs_aref;
-pub mod viavi_micronir;
-pub mod witec_wip;
+use crate::registry::Reader;
 
+// Each entry declares and registers a reader under the same feature gate.
+// The :: form registers a type from a separately declared shared module.
+macro_rules! register_readers {
+    ($($(#[$attr:meta])* $module:ident $(=> $reader:ident)? $(:: $shared:ident)?,)*) => {
+        $($(#[$attr])* register_readers!(@module $module $(=> $reader)?);)*
+        pub(crate) static READERS: &[&dyn Reader] = &[
+            $($(#[$attr])* register_readers!(@reader $module $(=> $reader)? $(:: $shared)?),)*
+        ];
+    };
+    (@module $module:ident => $reader:ident) => { mod $module; };
+    (@module $module:ident) => {};
+    (@reader $module:ident => $reader:ident) => { &$module::$reader };
+    (@reader $module:ident :: $reader:ident) => { &$module::$reader };
+}
+
+// Excluded readers recognize known inputs and report the required feature.
+#[cfg(not(all(feature = "fmt-hdf5", feature = "fmt-matlab", feature = "fmt-parquet")))]
+mod excluded_stubs;
+#[cfg(feature = "fmt-hdf5")]
+mod hdf5_helpers;
+mod labelled_matrix;
 mod util;
 
-#[cfg(feature = "fmt-hdf5")]
-pub use allotrope_adf::AllotropeAdfReader;
-pub use allotrope_asm::AllotropeAsmReader;
-pub use animl::AnimlReader;
-pub use asd::AsdReader;
-pub use avantes_ascii::AvantesAsciiReader;
-pub use avantes_binary::AvantesBinaryReader;
-pub use bruker_dpt::BrukerDptReader;
-pub use bruker_opus::BrukerOpusReader;
-pub use buchi_nircal::BuchiNircalReader;
-pub use csv_like::CsvLikeReader;
-pub use digitalsurf::DigitalSurfReader;
-pub use envi_sli::EnviSliReader;
-pub use erdas_lan::ErdasLanReader;
-pub use excel::ExcelReader;
-#[cfg(not(feature = "fmt-hdf5"))]
-pub use excluded_stubs::ExcludedFgiXmlReader;
-#[cfg(not(feature = "fmt-hdf5"))]
-pub use excluded_stubs::ExcludedHdf5NetcdfReader;
-#[cfg(not(feature = "fmt-matlab"))]
-pub use excluded_stubs::ExcludedMatlabReader;
-#[cfg(not(feature = "fmt-parquet"))]
-pub use excluded_stubs::ExcludedParquetReader;
-#[cfg(feature = "fmt-hdf5")]
-pub use fgi_xml::FgiXmlReader;
-pub use foss_nsas_da::FossNsasDaReader;
-pub use foss_winisi::FossWinisiReader;
-pub use galactic_spc::GalacticSpcReader;
-pub use hamamatsu_img::HamamatsuImgReader;
-#[cfg(feature = "fmt-hdf5")]
-pub use hdf5::Hdf5Reader;
-pub use horiba_labspec::HoribaLabSpecReader;
-pub use jasco_jws::JascoJwsReader;
-pub use jcamp::JcampReader;
-#[cfg(feature = "fmt-matlab")]
-pub use matlab::MatlabReader;
-pub use msa::MsaReader;
-pub use mzml::MzmlReader;
-#[cfg(feature = "fmt-hdf5")]
-pub use netcdf::NetcdfReader;
-pub use nicolet_omnic::NicoletOmnicReader;
-pub use numpy::NumpyReader;
-pub use ocean_optics::OceanOpticsReader;
-#[cfg(feature = "fmt-openspecy")]
-pub use openspecy::OpenSpecyReader;
-#[cfg(feature = "fmt-parquet")]
-pub use parquet::ParquetReader;
-pub use perkin_elmer::PerkinElmerReader;
-pub use pp_systems::PpSystemsReader;
-pub use renishaw_wdf::RenishawWdfReader;
-pub use rod::RodReader;
-pub use scio_csv::ScioCsvReader;
-pub use sed::SedReader;
-pub use siware_api::SiwareApiReader;
-pub use spectral_matrix::SpectralMatrixReader;
-pub use spectral_table::SpectralTableReader;
-pub use sun_photometer::SunPhotometerReader;
-pub use svc_sig::SvcSigReader;
-pub use trivista_tvf::TrivistaTvfReader;
-pub use unscrambler::UnscramblerReader;
-pub use usgs_aref::UsgsArefReader;
-pub use viavi_micronir::ViaviMicroNirReader;
-pub use witec_wip::WitecWipReader;
+register_readers! {
+    rod => RodReader,
+    jcamp => JcampReader,
+    bruker_opus => BrukerOpusReader,
+    nicolet_omnic => NicoletOmnicReader,
+    perkin_elmer => PerkinElmerReader,
+    buchi_nircal => BuchiNircalReader,
+    unscrambler => UnscramblerReader,
+    foss_nsas_da => FossNsasDaReader,
+    foss_winisi => FossWinisiReader,
+    viavi_micronir => ViaviMicroNirReader,
+    jasco_jws => JascoJwsReader,
+    horiba_labspec => HoribaLabSpecReader,
+    renishaw_wdf => RenishawWdfReader,
+    trivista_tvf => TrivistaTvfReader,
+    digitalsurf => DigitalSurfReader,
+    erdas_lan => ErdasLanReader,
+    hamamatsu_img => HamamatsuImgReader,
+    witec_wip => WitecWipReader,
+    galactic_spc => GalacticSpcReader,
+    envi_sli => EnviSliReader,
+    asd => AsdReader,
+    avantes_binary => AvantesBinaryReader,
+    ocean_optics => OceanOpticsReader,
+    msa => MsaReader,
+    mzml => MzmlReader,
+    #[cfg(feature = "fmt-hdf5")]
+    netcdf => NetcdfReader,
+    #[cfg(feature = "fmt-hdf5")]
+    fgi_xml => FgiXmlReader,
+    #[cfg(feature = "fmt-hdf5")]
+    allotrope_adf => AllotropeAdfReader,
+    #[cfg(feature = "fmt-hdf5")]
+    hdf5 => Hdf5Reader,
+    #[cfg(not(feature = "fmt-hdf5"))]
+    excluded_stubs::ExcludedFgiXmlReader,
+    #[cfg(not(feature = "fmt-hdf5"))]
+    excluded_stubs::ExcludedHdf5NetcdfReader,
+    #[cfg(feature = "fmt-matlab")]
+    matlab => MatlabReader,
+    #[cfg(not(feature = "fmt-matlab"))]
+    excluded_stubs::ExcludedMatlabReader,
+    #[cfg(feature = "fmt-openspecy")]
+    openspecy => OpenSpecyReader,
+    numpy => NumpyReader,
+    #[cfg(feature = "fmt-parquet")]
+    parquet => ParquetReader,
+    #[cfg(not(feature = "fmt-parquet"))]
+    excluded_stubs::ExcludedParquetReader,
+    animl => AnimlReader,
+    siware_api => SiwareApiReader,
+    allotrope_asm => AllotropeAsmReader,
+    pp_systems => PpSystemsReader,
+    excel => ExcelReader,
+    scio_csv => ScioCsvReader,
+    usgs_aref => UsgsArefReader,
+    spectral_table => SpectralTableReader,
+    spectral_matrix => SpectralMatrixReader,
+    sun_photometer => SunPhotometerReader,
+    csv_like => CsvLikeReader,
+    bruker_dpt => BrukerDptReader,
+    avantes_ascii => AvantesAsciiReader,
+    sed => SedReader,
+    svc_sig => SvcSigReader,
+}

@@ -101,8 +101,9 @@ impl Reader for Hdf5Reader {
         name: &Path,
         bytes: &[u8],
         sidecars: &Arc<dyn SidecarResolver>,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
+        options.require_default(self.name())?;
         let source = SourceFile::from_bytes(name, bytes, "primary");
         let file = open_hdf5(bytes.to_vec(), sidecars.clone(), "HDF5 open error")?;
         read_hdf5_records(&file, source, self.name())
@@ -198,7 +199,7 @@ pub(crate) fn read_hdf5_records(
             provenance: provenance("hdf5-nirs", reader, source.clone(), Vec::new()),
             quality_flags: Vec::new(),
         };
-        record.validate()?;
+        record.validate_envelope()?;
         records.push(record);
     }
     Ok(records)

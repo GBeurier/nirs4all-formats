@@ -27,7 +27,6 @@ Not ENVI binaries, but reference spectra in plain ASCII used widely with ENVI. F
 | `usgs_liba_AREF.txt` | USGS splib06a / spectralpython | Single-column AREF reflectance dump from USGS Library A; loaded with a generated index axis because no wavelength vector is embedded. |
 | `ecostress_a.spectrum.txt`, `ecostress_b.spectrum.txt` | ECOSTRESS (spectralpython mirror) | ECOSTRESS spectral library text output. |
 | `aster_granite.spectrum.txt` | ASTER / JHU Becknic | Granite reflectance reference. |
-| `92AV3C.spc` | spectralpython | AVIRIS hyperspectral cube (legacy `.spc` ENVI variant). Not Galactic SPC. |
 
 ## Parser hints
 
@@ -38,6 +37,13 @@ Not ENVI binaries, but reference spectra in plain ASCII used widely with ENVI. F
   - R: `RStoolbox::readSLI()`
 - Small ENVI Standard cubes are parsed by expanding each pixel to a point
   spectrum with parsed `map info` coordinates, normalized spatial units and
-  row-slowest/X-fastest ordering. Large production cubes still need an
-  explicit mask/ROI extraction API before they should be treated as routine
-  tabular spectra.
+  row-major ordering. The reader also supports a rectangular ROI, ordered
+  sparse pixels and dense C-order cube output.
+
+`synthetic_roi.hdr` and `synthetic_roi.img` are project-authored fixtures under
+[this repository's dual license](../../LICENSE). This 3 × 4 × 2 ENVI Standard
+scene uses big-endian signed 16-bit BIP data after the seven ASCII bytes
+`offset!`. The sample at zero-based `(row, col, band)` is `100*row + 10*col + band`,
+except `(1, 2, 0)`, which stores the no-data value `-9999`. Both bands are retained,
+including the second band, which is marked bad in `bbl`. Rust tests encode the
+same values with all supported interleaves and both byte orders.

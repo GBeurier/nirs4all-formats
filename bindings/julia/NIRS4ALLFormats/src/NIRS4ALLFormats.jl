@@ -76,6 +76,8 @@ const _STATUS = Dict{Int32,Symbol}(
     5 => :invalid_data,
     6 => :unknown_target,
     7 => :export_refused,
+    8 => :unsupported_options,
+    9 => :ambiguous_format,
     99 => :internal,
 )
 
@@ -279,7 +281,8 @@ Read a file, or in-memory content named `name`, into `SpectralRecord`s. Image cu
 accept a half-open `rows`/`cols` window as `(start, stop)` (`stop` may be `nothing`)
 or a sparse `pixels` list of `(row, col)` pairs, and `single_record=true` for one
 N-dimensional record. Companion files of sidecar formats are found next to `path`;
-in-memory content that needs one fails with `:unsupported_sidecar`.
+a missing companion can produce `:unsupported_sidecar` or `:unsupported_format`
+when the companion is needed during detection.
 """
 function read_records(path::AbstractString; kwargs...)
     options = _read_options(; kwargs...)

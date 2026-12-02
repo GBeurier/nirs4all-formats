@@ -20,7 +20,7 @@ body:
     id: original-files
     attributes:
       label: Original file(s) you can share
-      description: List the file types/extensions. Drag & drop the files directly into this box to attach them. For large or sensitive files, paste a download link (Zenodo, Drive, etc.) instead.
+      description: List the file types/extensions. Drag & drop the files directly into this box to attach them. For large public files, link a public download. For confidential data, describe the file only and leave out data and access links.
     validations:
       required: true
   - type: textarea

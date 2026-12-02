@@ -79,13 +79,7 @@ impl Reader for FgiXmlReader {
             path: path.to_path_buf(),
             source,
         })?;
-        read_inner(
-            self.name(),
-            path,
-            &bytes,
-            &sidecars,
-            &ReadOptions::default(),
-        )
+        read_inner(self.name(), path, &bytes, &sidecars)
     }
 
     fn read_bytes_with_sidecars(
@@ -95,7 +89,8 @@ impl Reader for FgiXmlReader {
         sidecars: &Arc<dyn SidecarResolver>,
         options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
-        read_inner(self.name(), name, bytes, sidecars, options)
+        options.require_default(self.name())?;
+        read_inner(self.name(), name, bytes, sidecars)
     }
 }
 
@@ -104,7 +99,6 @@ fn read_inner(
     name: &Path,
     bytes: &[u8],
     sidecars: &Arc<dyn SidecarResolver>,
-    _options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
     let (text, mut xml_source) = text_lossy_from_bytes(name, bytes);
     xml_source.role = "metadata_sidecar".to_string();
@@ -126,7 +120,7 @@ fn read_inner(
             "fgi_data_reference".to_string(),
             json!(parsed.data_reference),
         );
-        record.validate()?;
+        record.validate_envelope()?;
     }
     Ok(records)
 }

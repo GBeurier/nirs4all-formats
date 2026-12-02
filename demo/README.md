@@ -52,7 +52,8 @@ Live: **https://formats.nirs4all.org/**
   targets and metadata, and export or plan a conversion. The examples run against
   this repository's bindings.
 - **Format catalogue** — sortable by name, coverage and status from the column
-  headers.
+  headers. The [public catalogue](../docs/SUPPORTED_FORMATS.md) supplies the
+  rows. After changing it, run `python demo/gen_formats.py` from the repository root.
 
 The single-file build does not include nirs4all-methods, so conversions (and
 exports that need one) need the served page.
@@ -96,7 +97,10 @@ still no backend and nothing is uploaded.
 | Path | Role |
 |---|---|
 | `index.html` | Markup + the nirs4all.org design system (inline CSS). |
-| `app.js` | UI engine: drag-drop, WASM calls, the canvas spectral plot, rendering. Dual-mode (served ↔ embedded). **No parsing** — that lives only in Rust. |
+| `app.js` | Page initialization, file workspace, metadata and interactions. Dual-mode (served ↔ embedded). **No parsing** — that lives only in Rust. |
+| `reader-input.js` | Groups inputs from Rust companion declarations and calls the WASM decoder. |
+| `signal-view.js` | Mounts the spectral views and renders native axes, gaps and overlays. |
+| `conversion.js`, `export-actions.js` | Conversion controls, Methods execution, export menus and downloads. |
 | `samples/` | Redistributable conformance fixtures + `manifest.json` (the "try a sample" chips). |
 | `vendor/methods.version` | The exact `@nirs4all/methods` version the demo uses; the only place to change it. |
 | `vendor/methods/` | That version's npm `dist/` (JS modules, `n4m.wasm`, licences), written by `vendor-methods.sh`. |
@@ -122,7 +126,7 @@ Append `#sample=<name>` to auto-load a bundled sample, e.g.
 ## Deployment
 
 `.github/workflows/demo-pages.yml` builds both wasm bundles, assembles
-`index.html` + `app.js` + `samples/` + `pkg/` **and** the standalone
+`index.html`, the local scripts listed above, `samples/`, `vendor/` and `pkg/` **and** the standalone
 `nirs4all-formats-demo.html` (linked from the footer as "Single-file ⤓"), then
 publishes the `demo/` folder to GitHub Pages. Enable Pages → *Source: GitHub
 Actions* once.

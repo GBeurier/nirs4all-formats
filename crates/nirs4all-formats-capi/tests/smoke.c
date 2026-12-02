@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
     char *abi = n4fmt_abi_version();
     char *library = n4fmt_library_version();
     printf("C ABI %s, library %s\n", abi, library);
-    check(strcmp(abi, "0.2.0") == 0, "ABI version is 0.2.0");
+    check(strcmp(abi, "0.3.0") == 0, "ABI version is 0.3.0");
     n4fmt_string_free(abi);
     n4fmt_string_free(library);
 
@@ -86,6 +86,17 @@ int main(int argc, char **argv) {
     check(status == N4FMT_STATUS_OK && strstr(json, "jcamp-dx") != NULL,
           "probe_bytes detects JCAMP-DX");
     n4fmt_string_free(json);
+
+    status = n4fmt_open_path(argv[1], "{\"single_record\": true}", &json, &error);
+    check(status == N4FMT_STATUS_UNSUPPORTED_OPTIONS && json == NULL && error != NULL,
+          "open_path reports unsupported read options");
+    n4fmt_string_free(error);
+
+    status = n4fmt_open_bytes("example.dx", head, sizeof head - 1,
+                              "{\"single_record\": true}", &json, &error);
+    check(status == N4FMT_STATUS_UNSUPPORTED_OPTIONS && json == NULL && error != NULL,
+          "open_bytes reports unsupported read options");
+    n4fmt_string_free(error);
 
     if (failures == 0) {
         printf("C smoke: all checks passed\n");

@@ -101,9 +101,9 @@ const sidecarCases = [
   ],
   [
     'erdas_lan',
-    'samples/hyperspectral_cubes/92AV3C.lan',
+    'samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan',
     'erdas-lan-aviris',
-    [['92AV3C.spc', 'samples/hyperspectral_cubes/92AV3C.spc']],
+    [['synthetic_aviris.spc', 'samples/hyperspectral_cubes/synthetic/synthetic_aviris.spc']],
   ],
   [
     'fgi_xml',

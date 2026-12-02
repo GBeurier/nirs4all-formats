@@ -1,6 +1,6 @@
 Package: nirs4allformats
 Title: Read Near-Infrared Spectroscopy and Spectral File Formats
-Version: 0.3.1
+Version: 0.4.0
 Authors@R: person("Gregory", "Beurier", email = "gregory.beurier@cirad.fr", role = c("aut", "cre"))
 Description: Thin 'R' binding for the 'nirs4all-formats' near-infrared
     spectroscopy (NIRS) file-loading core written in 'Rust'. When installed via
@@ -9,11 +9,10 @@ Description: Thin 'R' binding for the 'nirs4all-formats' near-infrared
     walk calls directly through 'Rust'.
     Without 'Cargo' it falls back to invoking the 'nirs4all-formats' command-line
     interface. This is the complete build: it ships every reader, including the
-    optional large ones ('HDF5'/'netCDF', 'Parquet'/'Arrow', 'MATLAB') on top of the
+    optional large ones ('HDF5'/'netCDF', 'Parquet'/'Arrow', 'MATLAB', 'OpenSpecy') on top of the
     core readers ('JCAMP-DX', 'Galactic SPC', 'Bruker OPUS', 'ASD', 'ENVI',
     'CSV', 'Excel', and many vendor ASCII/binary formats). A smaller sibling
-    package 'nirs4allformats.lite' drops only the 'Parquet'/'Arrow' reader for
-    size-sensitive installs.
+    package 'nirs4allformats.lite' omits the 'Parquet'/'Arrow' and 'OpenSpecy' readers.
 SystemRequirements: Cargo (Rust's package manager), rustc, GNU make
 URL: https://github.com/GBeurier/nirs4all-formats
 BugReports: https://github.com/GBeurier/nirs4all-formats/issues

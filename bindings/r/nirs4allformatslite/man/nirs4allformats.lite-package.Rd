@@ -7,10 +7,9 @@
 \title{nirs4allformats.lite: No-Parquet R Binding for nirs4all-formats}
 \description{
 Smaller variant of the R binding for the Rust-first \code{nirs4all-formats}
-NIRS/spectroscopy file reading core. It ships every reader except the
-Parquet/Arrow reader (the single biggest dependency): it keeps HDF5/netCDF,
-MATLAB and all core readers. The complete build with Parquet support is the
-sibling package \code{nirs4allformats}; the exported R API is identical. It
+NIRS/spectroscopy file reading core. It includes HDF5/netCDF, MATLAB and
+the core readers. Its sibling \code{nirs4allformats} has the same R API and adds
+Parquet/Arrow and OpenSpecy RDS. It
 auto-detects each file by content, decodes it through a single Rust registry,
 and surfaces the canonical, provenance-tracked records with R-native
 ergonomics (lists, matrices, data frames, tibbles).

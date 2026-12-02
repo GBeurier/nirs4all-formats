@@ -1,6 +1,6 @@
 # mzML / mzMLb
 
-HUPO PSI standard for mass spectrometry. Not a NIRS format, but cited in `FORMATS.md` §3 as design inspiration for our internal schema (XML with `<spectrum>`/`<chromatogram>` elements, base64-encoded binary arrays).
+Mass-spectrometry XML fixture. See the [mzML reader scope](../../docs/formats/mzml.md).
 
 ## Samples
 

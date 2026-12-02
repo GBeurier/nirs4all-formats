@@ -8,7 +8,7 @@ const SPC = joinpath(SAMPLES, "galactic_spc", "nir.spc")
 
 @testset "NIRS4ALLFormats" begin
     @testset "versions and readers" begin
-        @test abi_version() == "0.2.0"
+        @test abi_version() == "0.3.0"
         @test occursin(r"^\d+\.\d+\.\d+", library_version())
         @test "nirs4all_formats::readers::jcamp" in readers()
     end
@@ -124,6 +124,14 @@ const SPC = joinpath(SAMPLES, "galactic_spc", "nir.spc")
             e
         end
         @test err.status == :unsupported_format
+        for input in ((JCAMP,), ("example.dx", read(JCAMP)))
+            err = try
+                read_records(input...; single_record=true)
+            catch e
+                e
+            end
+            @test err isa FormatsError && err.status == :unsupported_options
+        end
         err = try
             write_records(read_records(JCAMP), "no-such-target")
         catch e

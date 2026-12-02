@@ -99,7 +99,7 @@ impl Reader for ExcludedHdf5NetcdfReader {
 /// FGI XML sidecar stub (`fmt-hdf5` disabled).
 ///
 /// Unlike the binary container stubs above, the real
-/// [`FgiXmlReader`](crate::readers::FgiXmlReader) — also gated behind
+/// `FgiXmlReader` — also gated behind
 /// `fmt-hdf5`, because it reads the HDF5 payload the XML references — detects a
 /// TEXT (XML) primary file: a `.xml` whose head contains both `<FGIMeasurement`
 /// and `<DataReference`. The binary-magic HDF5/netCDF stub never matches it, so
@@ -141,7 +141,7 @@ impl Reader for ExcludedFgiXmlReader {
 /// Apache Parquet container stub (`fmt-parquet` disabled).
 ///
 /// Recognised by the `PAR1` magic on a `.parquet` file, matching the real
-/// [`ParquetReader`](crate::readers::ParquetReader) sniff exactly.
+/// `ParquetReader` sniff exactly.
 #[cfg(not(feature = "fmt-parquet"))]
 pub struct ExcludedParquetReader;
 

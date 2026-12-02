@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import SAMPLES_ROOT, require_nirs4all_formats, require_spc
+from conftest import SAMPLES_ROOT, require_jcamp_readfile, require_nirs4all_formats, require_spc
 
 
 def _samples() -> list[Path]:
@@ -68,7 +68,7 @@ def _close(actual: Any, expected: list[float], error: float, label: str) -> None
 
 @pytest.mark.parametrize("path", _samples(), ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_jcamp_matches_independent_reader(path: Path, tmp_path: Path) -> None:
-    jcamp = pytest.importorskip("jcamp")
+    readfile = require_jcamp_readfile()
     spectra = [spectrum for spectrum in _spectra(path) if not spectrum["interferogram"]]
     if not spectra:
         pytest.skip(f"{path.name}: interferograms only")
@@ -77,7 +77,7 @@ def test_jcamp_matches_independent_reader(path: Path, tmp_path: Path) -> None:
     for file, spectrum in zip(files, spectra, strict=True):
         target = tmp_path / file["name"]
         target.write_bytes(file["bytes"])
-        read = jcamp.readfile(str(target))
+        read = readfile(str(target))
         _close(read["x"], spectrum["x"], axis_error, f"{file['name']}:axis")
         _close(read["y"], spectrum["y"], value_error, f"{file['name']}:values")
 

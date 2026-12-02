@@ -12,12 +12,11 @@ matrix, a wide data frame, or a tibble.
 ## Complete vs lite
 
 This is the **default / complete** package: it ships **every reader**, including
-the optional large ones — HDF5/netCDF, Parquet/Arrow and MATLAB — on top of the
-core readers (JCAMP-DX, SPC, OPUS, ASD, ENVI, CSV, Excel, ...).
+HDF5/netCDF, MATLAB, Parquet/Arrow and OpenSpecy RDS, alongside the core readers (JCAMP-DX, SPC, OPUS, ASD, ENVI, CSV, Excel, ...).
 
 The smaller sibling package [`nirs4allformats.lite`](../nirs4allformatslite)
-drops **only** the Parquet/Arrow reader (the single biggest dependency) for
-size-sensitive installs, keeping HDF5/netCDF, MATLAB and every core reader. Its
+keeps HDF5/netCDF, MATLAB and the core readers. The complete package provides
+Parquet/Arrow and OpenSpecy RDS. Its
 exported API is identical; feeding it a Parquet file returns an actionable error
 pointing here. Both packages are on R-universe, and both ship a source tarball on
 the GitHub Release.

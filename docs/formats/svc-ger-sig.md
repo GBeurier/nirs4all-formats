@@ -23,6 +23,10 @@ Acer-PDA, laptop-firmware, GER 3700 PDA and HR-1024i field exports.
   `data=` line.
 - The numeric block follows `data=`: whitespace-separated rows of four columns —
   wavelength, reference, target and reflectance.
+  Tab-delimited rows preserve field positions. Blank lines are allowed. The explicit IEEE `NaN` marker in a signal
+  column preserves the row and marks only that measurement missing.
+  Bad fields, wrong column counts and non-finite wavelengths are refused
+  with the source line and field.
 
 ## What nirs4all-formats extracts
 

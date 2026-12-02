@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nirs4all_formats_core::{
     AxisKind, Confidence, Error, FormatProbe, Provenance, Result, SidecarResolver, SignalType,
-    SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
+    SourceFile, SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
 };
 use serde_json::json;
 
@@ -298,7 +298,10 @@ fn read_optional_gis_labels(
     }
     let bytes = sidecars.read(&gis_rel)?;
     let display = base.join(&gis_rel);
-    if bytes.len() != HEADER_LEN + rows * cols || !bytes.starts_with(MAGIC) {
+    if bytes.len() != HEADER_LEN + rows * cols
+        || !LanHeader::parse(&bytes)
+            .is_ok_and(|header| (header.rows, header.cols, header.bands) == (rows, cols, 1))
+    {
         return Err(Error::InvalidRecord(format!(
             "ERDAS LAN GIS sidecar {} does not match the cube dimensions",
             display.display()
@@ -362,12 +365,12 @@ fn make_record(
             reader_version: env!("CARGO_PKG_VERSION").to_string(),
             sources,
             parsed_at_utc: None,
-            record_schema_version: "0.2.0".to_string(),
+            record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
             warnings,
         },
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 
@@ -458,12 +461,12 @@ fn read_single_cube_record(
             reader_version: env!("CARGO_PKG_VERSION").to_string(),
             sources,
             parsed_at_utc: None,
-            record_schema_version: "0.2.0".to_string(),
+            record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
             warnings,
         },
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(vec![record])
 }
 

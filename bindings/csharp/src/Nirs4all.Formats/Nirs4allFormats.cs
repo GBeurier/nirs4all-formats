@@ -48,7 +48,8 @@ public static class Nirs4allFormats
 
     /// <summary>
     /// Read in-memory content. <paramref name="name"/> is the file name, used for sniffing and
-    /// provenance. Formats that need a companion file fail with <see cref="FormatsStatus.UnsupportedSidecar"/>.
+    /// provenance. A missing companion can produce <see cref="FormatsStatus.UnsupportedSidecar"/>.
+    /// If detection requires the companion, it can produce <see cref="FormatsStatus.UnsupportedFormat"/>.
     /// </summary>
     public static IReadOnlyList<SpectralRecord> Open(string name, byte[] bytes, ReadOptions? options = null)
     {

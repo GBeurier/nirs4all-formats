@@ -59,16 +59,21 @@ function assert(condition, message) {
 }
 
 // Display records: tiny, explicit, and only for DOM behaviour.
-function installFixture(page, { datasets }) {
-  return page.evaluate((count) => {
+function installFixture(page, { datasets, validOnly = false }) {
+  return page.evaluate(({ count, validOnly }) => {
     window.completeRecord = (r) => ({
       signal_type: "absorbance", targets: {}, metadata: {}, quality_flags: [], ...r,
-      provenance: { format: "fixture", reader: "fixture", reader_version: "0", sources: [], parsed_at_utc: null, record_schema_version: "1", warnings: [] },
+      provenance: {
+        format: "fixture", reader: "fixture", reader_version: "0", parsed_at_utc: null,
+        record_schema_version: "0.2.0", warnings: [],
+        sources: [{ path: "fixture.csv", archive: null, role: "primary",
+          sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }],
+      },
     });
     const sig = (axisValues, values, o = {}) => ({
       values,
       axis: { kind: o.kind ?? "wavelength", unit: o.unit ?? "nm", order: o.order ?? "ascending", values: axisValues },
-      dims: o.dims ?? ["x"], shape: o.shape ?? [values.length],
+      dims: o.dims ?? ["x"], shape: o.shape ?? [values.length], coords: o.coords ?? {},
       signal_type: "absorbance", role: "signal", source: "file",
     });
     const A = [1000, 1010, 1020, 1030];
@@ -79,8 +84,12 @@ function installFixture(page, { datasets }) {
       { signals: { absorbance: sig([4000, 4010, 4020, 4030], [1, 2, 3, 4], { kind: "wavenumber", unit: "cm-1" }) } },
       { signals: { absorbance: sig([1000, NaN, 1020, 1030], [1, 2, 3, 4]) } },                      // non-finite axis
       { signals: { absorbance: sig([1000, 1010, 1020, 1030], [1, 2, 3]) } },                        // length mismatch
-      { signals: { absorbance: sig([1000, 1010], [1, 2, 3, 4], { dims: ["x", "y"], shape: [2, 2] }) } }, // multidimensional
+      { signals: { absorbance: sig([1000, 1010], [1, 2, 3, 4], {
+        dims: ["x", "y"], shape: [2, 2],
+        coords: { y: { kind: "index", unit: "index", order: "ascending", values: [0, 1] } },
+      }) } },
     ];
+    if (validOnly) records.splice(4, 2); // Drop the two deliberately malformed axes.
     // Record-level fields every decoded record carries (the writers read them).
     for (const r of records) Object.assign(r, completeRecord(r));
     const ds = () => ({ ok: true, name: "fixture.csv", size: 1, probes: [], records, fileCount: 1 });
@@ -89,7 +98,7 @@ function installFixture(page, { datasets }) {
     select.value = "absorbance";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     return records.length;
-  }, datasets);
+  }, { count: datasets, validOnly });
 }
 
 const counts = (page) => page.evaluate(() => ({
@@ -123,6 +132,7 @@ try {
   await viewExportFlow();
   await spectralTableContractFlow();
   await realDecodeFlow();
+  await enviMissingPlotFlow();
   await bundleFlow();
   if (errors.length) throw new Error(`browser errors:\n${errors.join("\n")}`);
   console.log(`OK: Formats shared-UI smoke passed (${pageUrl})`);
@@ -218,19 +228,25 @@ async function viewExportFlow() {
     })()]);
     return file;
   };
-  // The shared fixture holds records the writer refuses (axis/value length mismatch):
-  // nothing is downloaded and the refusal is shown; JSON still keeps every drawn record.
+  // Invalid arrays can be displayed by the fallback chart. Neither export
+  // target may persist them.
   await installFixture(page, { datasets: 1 });
   await waitMounted(page, 2);
-  const none = page.waitForEvent("download", { timeout: 1500 }).then(() => true, () => false);
-  await page.click("#spectra-export");
-  await page.click("#export-dialog .btn-primary");
-  assert(!(await none), "CSV was downloaded for records the writer refuses");
-  const refusal = await page.textContent("#export-report");
-  assert(/inconsistent axis/.test(refusal) && (await page.getAttribute("#export-report", "role")) === "alert", `refusal missing: ${refusal}`);
+  for (const format of ["csv", "records-json"]) {
+    const none = page.waitForEvent("download", { timeout: 1500 }).then(() => true, () => false);
+    await page.click("#spectra-export");
+    await page.selectOption("#spectra-format", format);
+    await page.click("#export-dialog .btn-primary");
+    assert(!(await none), `${format} was downloaded for malformed records`);
+    const refusal = await page.textContent("#export-report");
+    assert(/axis coordinates must be finite/.test(refusal) && (await page.getAttribute("#export-report", "role")) === "alert",
+      `refusal missing: ${refusal}`);
+  }
+  await installFixture(page, { datasets: 1, validOnly: true });
+  await waitMounted(page, 2);
   const json = await viewDownload("records-json");
   const records = JSON.parse(await readFile(await json.path(), "utf8"));
-  assert(Array.isArray(records) && records.length === 7, "the JSON view no longer holds every drawn record");
+  assert(Array.isArray(records) && records.length === 5, "the JSON view no longer holds every valid drawn record");
   assert(records.every((r) => Object.keys(r.signals).join() === "absorbance"), "the JSON view holds signals that are not drawn");
   assert((await page.textContent("#export-report")).startsWith("Exported spectra"), "no report for the chart download");
 
@@ -366,6 +382,22 @@ async function realDecodeFlow() {
     assert(Array.isArray(exported) && exported.length === await page.evaluate(() => state.records.length), `${sample}: JSON export changed`);
     await page.close();
   }
+}
+
+async function enviMissingPlotFlow() {
+  const page = await newPage();
+  const scene = path.resolve(demo, "..", "samples", "envi_sli", "synthetic_roi");
+  await page.setInputFiles("#file", [`${scene}.img`, `${scene}.hdr`]);
+  await page.waitForSelector("#plot-groups figure.n4q-explorer");
+  const table = page.locator("#plot-groups figure.n4q-explorer table");
+  await page.getByText("Spectrum values by band", { exact: true }).click();
+  const bandInput = page.locator('#plot-groups details.n4q-datatable input[type="number"]');
+  if (!(await table.locator("caption").textContent()).includes("710 nm")) await bandInput.fill("2");
+  assert((await table.locator("caption").textContent()).includes("710 nm"), "expected the band with the ignored voxel");
+  const pixel = table.getByRole("row", { name: /pixel_y1_x2/ });
+  assert((await pixel.textContent()).includes("not available"), "the ignored voxel appeared as a measurement in the chart");
+  assert(!(await table.textContent()).includes("-9999"), "vendor sentinel leaked into plotted values");
+  await page.close();
 }
 
 async function bundleFlow() {

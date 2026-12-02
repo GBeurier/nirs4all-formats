@@ -58,9 +58,10 @@ fn read_bytes_with_sidecars(
 ) -> Result<Vec<SpectralRecord>>;
 ```
 
-ENVI SLI/Standard overrides `sniff_with_sidecars` because its detection
-reads the `.hdr` companion text; without the resolver, sniffing fails in
-pure-memory mode.
+ENVI SLI and ENVI Standard inspect the `.hdr` companion when the primary
+is binary. Path opens inspect the header on disk, and memory opens use the
+supplied resolver. A header can also be the primary, with the binary payload
+supplied as a companion.
 
 ## HDF5 external files and external links
 
@@ -91,9 +92,19 @@ paths (see the matching tests in `tests/sidecars.rs`).
 | ARM MFRSR (NetCDF) | `<stem>.yaml` QC sidecar (optional) | Bytes + path |
 | Allotrope ADF | none (HDF5 from bytes) | Bytes + path |
 
-`open_bytes` keeps refusing sidecar-bearing formats explicitly — it now
-returns `Error::UnsupportedSidecar` instead of the previous "does not
-support in-memory reads" string.
+When a reader looks up a required companion, a missing filesystem file yields
+`Error::Io`. An absent in-memory key or a lookup through `NoSidecars` yields
+`Error::UnsupportedSidecar`. Some formats need the companion during detection
+itself. If no reader matches, the registry returns `Error::UnsupportedFormat`.
+Optional companions may be omitted. For example, an ERDAS LAN scene opens
+without its GIS labels, and an ARM MFRSR file opens without YAML quality rules.
+
+Path and memory opens rank candidates by descending confidence, ascending
+format name, then registration order. They return the selected reader's result
+directly. A reader applies supplied options or returns an unsupported-options
+diagnostic. Cube windows, masks and cube layout are supported by ENVI Standard
+and the ERDAS LAN profile. Other formats, including ENVI Spectral Library,
+refuse these options. A sparse mask requires the per-pixel layout.
 
 ## Binding parity
 

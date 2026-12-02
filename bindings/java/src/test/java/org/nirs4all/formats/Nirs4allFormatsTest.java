@@ -21,7 +21,7 @@ class Nirs4allFormatsTest {
 
     @Test
     void reportsVersionsAndReaders() {
-        assertEquals("0.2.0", Nirs4allFormats.abiVersion());
+        assertEquals("0.3.0", Nirs4allFormats.abiVersion());
         assertTrue(Nirs4allFormats.version().matches("\\d+\\.\\d+\\.\\d+.*"));
         assertTrue(Nirs4allFormats.readers().contains("nirs4all_formats::readers::jcamp"));
     }
@@ -154,13 +154,20 @@ class Nirs4allFormatsTest {
     }
 
     @Test
-    void reportsFailuresWithStatus() {
+    void reportsFailuresWithStatus() throws IOException {
         FormatsException missing =
                 assertThrows(FormatsException.class, () -> Nirs4allFormats.open(Path.of("/nonexistent/x.dx")));
         assertEquals(FormatsException.Status.IO, missing.status());
         FormatsException unsupported = assertThrows(
                 FormatsException.class, () -> Nirs4allFormats.open("mystery.bin", new byte[] {1, 2, 3}));
         assertEquals(FormatsException.Status.UNSUPPORTED_FORMAT, unsupported.status());
+        ReadOptions options = new ReadOptions().singleRecord(true);
+        FormatsException pathOptions = assertThrows(
+                FormatsException.class, () -> Nirs4allFormats.open(JCAMP, options));
+        FormatsException memoryOptions = assertThrows(
+                FormatsException.class, () -> Nirs4allFormats.open("example.dx", Files.readAllBytes(JCAMP), options));
+        assertEquals(FormatsException.Status.UNSUPPORTED_OPTIONS, pathOptions.status());
+        assertEquals(FormatsException.Status.UNSUPPORTED_OPTIONS, memoryOptions.status());
         List<SpectralRecord> records = Nirs4allFormats.open(JCAMP);
         FormatsException target =
                 assertThrows(FormatsException.class, () -> Nirs4allFormats.write(records, "no-such-target"));

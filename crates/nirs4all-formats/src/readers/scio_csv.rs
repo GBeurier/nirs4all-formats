@@ -260,7 +260,7 @@ fn build_record(
         provenance: provenance("scio-csv", reader, source, warnings),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 

@@ -67,7 +67,9 @@ public final class Nirs4allFormats {
 
     /**
      * Read in-memory content. {@code name} is the file name, used for sniffing and provenance.
-     * Formats that need a companion file fail with {@link FormatsException.Status#UNSUPPORTED_SIDECAR}.
+     * A missing companion can produce {@link FormatsException.Status#UNSUPPORTED_SIDECAR}.
+     * If the companion is needed to identify the format, the status can instead be
+     * {@link FormatsException.Status#UNSUPPORTED_FORMAT}.
      */
     public static List<SpectralRecord> open(String name, byte[] bytes) {
         return open(name, bytes, new ReadOptions());

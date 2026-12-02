@@ -4,11 +4,25 @@
 \alias{nirs4allformats_open_records}
 \title{Read a spectroscopy file into normalized records}
 \usage{
-nirs4allformats_open_records(path)
+nirs4allformats_open_records(
+  path,
+  rows = NULL,
+  cols = NULL,
+  pixels = NULL,
+  single_record = FALSE
+)
 }
 \arguments{
 \item{path}{Character scalar. Path to the input file. It is resolved with
 \code{\link[=normalizePath]{normalizePath()}} (\code{mustWork = TRUE}), so the file must exist.}
+\item{rows, cols}{Optional zero-based, half-open cube windows \code{c(start, end)}.
+A missing end (\code{NA}) selects through the final row or column.}
+
+\item{pixels}{Optional two-column matrix of zero-based \code{(row, col)} indices.
+Input order and duplicates are preserved. Incompatible with \code{rows} or \code{cols}.}
+
+\item{single_record}{Return a rectangular cube selection as one record with
+dimensions \code{row}, \code{col} and \code{x}. Incompatible with \code{pixels}.}
 }
 \value{
 A list of records. Each record is a named list mirroring the Rust

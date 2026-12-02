@@ -4,13 +4,28 @@
 \alias{nirs4allformats_open_bytes}
 \title{Decode raw bytes through the native registry}
 \usage{
-nirs4allformats_open_bytes(name, bytes)
+nirs4allformats_open_bytes(
+  name,
+  bytes,
+  rows = NULL,
+  cols = NULL,
+  pixels = NULL,
+  single_record = FALSE
+)
 }
 \arguments{
 \item{name}{Character scalar. Logical file name (with extension) used for
 format sniffing and recorded in provenance, e.g. \code{"spectrum.dx"}.}
 
 \item{bytes}{A \code{raw} vector containing the file contents.}
+\item{rows, cols}{Optional zero-based, half-open cube windows \code{c(start, end)}.
+A missing end (\code{NA}) selects through the final row or column.}
+
+\item{pixels}{Optional two-column matrix of zero-based \code{(row, col)} indices.
+Input order and duplicates are preserved. Incompatible with \code{rows} or \code{cols}.}
+
+\item{single_record}{Return a rectangular cube selection as one record with
+dimensions \code{row}, \code{col} and \code{x}. Incompatible with \code{pixels}.}
 }
 \value{
 A list of records, identical in shape to \code{\link[=nirs4allformats_open_records]{nirs4allformats_open_records()}}.
@@ -22,8 +37,8 @@ normalized records as nested R lists, without touching the filesystem. The
 native extendr static library; it is unavailable through the CLI fallback and
 raises an error when the native library is absent.
 
-Formats that need companion files (sidecars) are rejected here; use
-\code{\link[=nirs4allformats_open_with_sidecars]{nirs4allformats_open_with_sidecars()}} for those.
+Use \code{\link[=nirs4allformats_open_with_sidecars]{nirs4allformats_open_with_sidecars()}} for formats that require
+companion files. For ENVI binary inputs the header also identifies the format.
 }
 \examples{
 \dontrun{

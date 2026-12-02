@@ -32,13 +32,17 @@ NIRS4ALL_FORMATS_ACCEPT_GOLDENS=1 cargo test -p nirs4all-formats --test goldens 
 ```bash
 # Python (PyO3 + maturin; mixed python/ + src/ layout)
 (cd bindings/python && maturin develop --release) && python -m pytest bindings/python/tests/
+ruff check bindings/python && ruff format --check bindings/python
+uv run --no-project --python 3.10 --with mypy --with 'numpy>=1.24,<2.5' \
+  --with pandas-stubs --with polars --with pytest \
+  mypy --config-file bindings/python/pyproject.toml bindings/python/python bindings/python/tests
 # or for the pure-Python compat helpers + reverse-lab:
 pip install -e tools/reverse-lab -e "bindings/python[numpy,pandas]" && pytest tools/reverse-lab/tests bindings/python/tests
 
 # R (extendr; native lib built at install time when Cargo is present, else CLI fallback)
 R CMD INSTALL bindings/r/nirs4allformats
 
-# WASM (wasm-pack; fmt-hdf5 ON, fmt-matlab/fmt-parquet OFF)
+# WASM (wasm-pack; default fmt-hdf5, fmt-matlab and fmt-parquet)
 (cd bindings/wasm && wasm-pack build --target nodejs --release --out-dir pkg-node) && node bindings/wasm/tests/smoke.js
 
 # Browser demo (rebuilds bindings/wasm for the web + no-modules targets, regenerates formats.json)
@@ -48,12 +52,11 @@ R CMD INSTALL bindings/r/nirs4allformats
 sphinx-build -W -b html docs docs/_build/html
 ```
 
-### The Green Gate (run before committing)
+### Verification
 
-`docs/STATUS.md` → "Last Green Gate" holds the **authoritative** full pre-commit sequence (fmt,
-test, clippy, no-default-features build, wasm build, per-binding clippy, Python/R/WASM tests, docs,
-`git diff --check`). CI (`.github/workflows/ci.yml`) mirrors a subset (Rust fmt/clippy/test, Python,
-R smoke, docs). Run the green gate locally and **update `docs/STATUS.md` after each green gate.**
+Run the focused checks described in [CONTRIBUTING.md](CONTRIBUTING.md).
+Use the [release checks](docs/maintenance/quality_gates.md) for a frozen release
+candidate and retain executed evidence with its release record.
 
 ## Architecture
 
@@ -72,7 +75,7 @@ built independently.
 Every reader emits `Vec<SpectralRecord>`. Canonical shape — bindings mirror it, never replace it:
 
 - `SpectralRecord { signals: BTreeMap<String, SpectralArray>, signal_type, targets, metadata, provenance, quality_flags }`
-- `SpectralArray { axis, values, dims, signal_type, unit, role, source }` — **each signal owns its
+- `SpectralArray { axis, values, shape, dims, coords, signal_type, unit, role, source }` — **each signal owns its
   own `SpectralAxis`**; never assume channels share an x-axis. `dims` must contain exactly one `"x"`.
 - `SpectralAxis { values, unit, kind (Wavelength/Wavenumber/Frequency/Energy/Time/Index), order }`;
   order is auto-detected (ascending/descending/non-monotonic).
@@ -89,28 +92,32 @@ Every reader implements the `Reader` trait: `name()`, `sniff(head, path) -> Opti
   perf and to work on `wasm32-unknown-unknown`. Default returns "does not support in-memory reads".
 - `sniff_with_sidecars()` / `read_bytes_with_sidecars()` — for formats needing companion files.
 
-Dispatch: `open_path`/`open_bytes` read up to the first 8192 bytes, call `sniff` on every registered
-reader, sort candidates by `Confidence` (then format name) and pick the highest. `probe_path` returns
-all positive candidates. `walk_path`/`scan` recurse a directory and mark each file parsed/error/unsupported.
+Dispatch: `open_path` reads up to the first 8,192 bytes from disk and calls `sniff` on every registered
+reader. The memory routes sniff the same prefix through `sniff_with_sidecars`. Confidence sorts in
+descending order, then format name in ascending order, with registration order breaking an exact
+tie. The winning reader's result is returned directly, including any decode error. `probe_path`
+returns all positive candidates, including a known-extension hint if no reader matched.
+`walk_path`/`scan` recurse a directory and mark each file parsed/error/unsupported.
 
 Facade entry points (re-exported from `lib.rs`): `open_path`, `open_path_with_options`, `open_bytes`,
 `open_with_sidecars[_and_options]`, `probe_path`, `walk_path`.
 
 ### Feature flags (`nirs4all-formats/Cargo.toml`)
 
-- `default = formats-all = fmt-hdf5 + fmt-matlab + fmt-parquet`.
+- `default = formats-all = fmt-hdf5 + fmt-matlab + fmt-parquet + fmt-openspecy`.
 - `fmt-hdf5` — pure-Rust `hdf5-reader`/`netcdf-reader` (HDF5, NetCDF, Allotrope ADF, FGI XML+HDF5).
 - `fmt-matlab` — **requires `fmt-hdf5`** (MATLAB v7.3 is an HDF5 container); also MAT v5 + prospectr RData.
 - `fmt-parquet` — Arrow/Parquet tables.
-- Readers behind a flag are gated with `#[cfg(feature = "...")]` in both `readers/mod.rs` and the
-  `readers()` list. The no-default-features and wasm builds in the green gate exist to keep this honest.
+- In `readers/mod.rs`, the same `#[cfg(feature = "...")]` on a `register_readers!` entry controls its
+  module declaration and registry entry. The compiled registry also supplies the reader catalogue.
+  Reduced-feature builds retain actionable diagnostic readers for certain excluded formats.
 
 ### Sidecar formats
 
-Formats needing companion files (ENVI `.sli/.img`+`.hdr`, FGI XML+HDF5, MATLAB Indian Pines `_gt.mat`,
-ARM MFRSR NetCDF + QC YAML) decode via `open_with_sidecars` and a `SidecarResolver`
-(`FsSidecars` / `InMemorySidecars` / `NoSidecars`). `open_bytes` refuses them explicitly with
-`Error::UnsupportedSidecar` so bindings can route to the sidecar path. See `docs/dev/SIDECAR_RESOLVER.md`.
+Memory callers supply required companions through `open_with_sidecars` and a `SidecarResolver`.
+`open_bytes` supplies `NoSidecars`. A detected reader that must resolve a required companion then
+returns `Error::UnsupportedSidecar`. Optional companions enrich the result when present. See
+`docs/dev/SIDECAR_RESOLVER.md`.
 
 ### Image cubes
 
@@ -122,14 +129,13 @@ ARM MFRSR NetCDF + QC YAML) decode via `open_with_sidecars` and a `SidecarResolv
 
 A reader is **not** accepted because it parses one file. Acceptance requires the sniffer, normalized
 output, metadata, provenance, warnings, adversarial behavior (truncation/corruption) **and** a
-reference-loader comparison all documented and tested (`docs/DIRECTIONS.md`, `docs/CONFORMANCE.md`).
+reference-loader comparison where available. See [Conformance](docs/CONFORMANCE.md).
 
-To add a reader: create `crates/nirs4all-formats/src/readers/<fmt>.rs`, wire it into `readers/mod.rs`
-(`pub mod` + `pub use`, with `#[cfg(feature=…)]` if HDF5/MATLAB/Parquet-backed), and register it in
-the `readers()` Vec in `registry.rs`. Then follow the public trail (README "Adding Or Validating A
-Format"): place the sample, document its source/license, add a `docs/formats/<fmt>.md` page, update
-`docs/FORMAT_MATRIX.md` (+ `IMPLEMENTATION_DASHBOARD.md` on material status change), add tests, and
-pass the green gate.
+To add a reader, create `crates/nirs4all-formats/src/readers/<fmt>.rs` and add a
+`fmt => FormatReader,` entry to `register_readers!` in `readers/mod.rs`, with a feature attribute on
+the entry when needed. Place the sample, document its source/license, add a `docs/formats/<fmt>.md`
+page, update the [supported-format catalogue](docs/SUPPORTED_FORMATS.md),
+regenerate `demo/formats.json` with `python demo/gen_formats.py` and run the affected tests.
 
 ### Two-tier conformance
 
@@ -153,10 +159,10 @@ pass the green gate.
   `.github/workflows/demo-pages.yml` (live at formats.nirs4all.org). Samples shipped
   here must be GPL-free since they go to a public site.
 - `tools/reverse-lab/` — Python clean-room reverse-engineering helpers (bitdiff CLI, etc.).
-- Key docs: `STATUS.md` (live status + next steps), `ROADMAP.md`, `FORMATS.md` (scope),
-  `FORMAT_MATRIX.md` / `IMPLEMENTATION_DASHBOARD.md` (per-variant status), `CONFORMANCE.md`,
-  `DATA_MODEL.md`, `CLI.md`, `RELEASE.md`, `FORMAT_GAPS.md` / `MISSING_SAMPLES.md` (gaps & fixture needs),
-  `dev/SIDECAR_RESOLVER.md`, per-format pages under `docs/formats/`.
+- Key references are the [format catalogue](docs/SUPPORTED_FORMATS.md),
+  [record model](docs/DATA_MODEL.md), [API matrix](docs/API_MATRIX.md),
+  [sidecar resolver](docs/dev/SIDECAR_RESOLVER.md) and the format-specific
+  documentation under `docs/formats/`.
 
 ## Release
 

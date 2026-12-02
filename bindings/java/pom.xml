@@ -7,7 +7,7 @@
   <groupId>org.nirs4all</groupId>
   <artifactId>nirs4all-formats</artifactId>
   <!-- Lockstep with the Cargo workspace version (scripts/bump_version.sh). -->
-  <version>0.3.1</version>
+  <version>0.4.0</version>
   <packaging>jar</packaging>
 
   <name>nirs4all-formats</name>

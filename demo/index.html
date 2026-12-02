@@ -710,6 +710,7 @@
           <div class="samples-label">or try a bundled sample</div>
           <div class="samples" id="samples"></div>
           <a class="catalog-link" href="#formats">Catalog</a>
+          <a class="catalog-link" href="https://github.com/GBeurier/nirs4all-formats/issues/new?template=01-request-format.yml">Request a format for reverse engineering on GitHub</a>
         </div>
       </div>
     </div>
@@ -1015,8 +1016,8 @@ docker run --rm -v "$PWD:/data:ro" ghcr.io/gbeurier/nirs4all-formats plan /data/
       <div class="container">
         <div class="fmt-head">
           <span class="eyebrow">Coverage</span>
-          <h2 class="fmt-title">Every format the <em>registry reads</em></h2>
-          <p class="fmt-sub">NIRS &amp; spectroscopy format families — vendor binaries, hyperspectral cubes, generic containers and text exports — decoded by the same Rust readers that power this page. Generated from the project's own coverage matrix.</p>
+          <h2 class="fmt-title"><em>Format catalogue</em></h2>
+          <p class="fmt-sub">Find supported profiles, partial coverage and formats that need samples in the <a href="https://nirs4all-formats.readthedocs.io/en/latest/SUPPORTED_FORMATS.html">format reference</a>.</p>
         </div>
         <div class="fmt-stats" id="fmt-stats"></div>
         <div class="fmt-tools">
@@ -1073,7 +1074,7 @@ docker run --rm -v "$PWD:/data:ro" ghcr.io/gbeurier/nirs4all-formats plan /data/
       <div class="foot-links">
         <a href="./nirs4all-formats-demo.html" download>Single-file ⤓</a>
         <a href="https://github.com/GBeurier/nirs4all-formats">Repository</a>
-        <a href="https://github.com/GBeurier/nirs4all-formats/blob/main/docs/FORMAT_MATRIX.md">Formats</a>
+        <a href="https://github.com/GBeurier/nirs4all-formats/blob/main/docs/SUPPORTED_FORMATS.md">Formats</a>
         <a href="https://nirs4all.org">nirs4all.org</a>
       </div>
     </div>
@@ -1082,6 +1083,10 @@ docker run --rm -v "$PWD:/data:ro" ghcr.io/gbeurier/nirs4all-formats plan /data/
   <dialog id="export-dialog" class="exp-dialog" aria-labelledby="dlg-title"></dialog>
 
   <script src="./vendor/ui/nirs4all-ui-browser.iife.js" defer></script>
+  <script src="./reader-input.js" defer></script>
+  <script src="./export-actions.js" defer></script>
+  <script src="./conversion.js" defer></script>
+  <script src="./signal-view.js" defer></script>
   <script src="./app.js" defer></script>
     <!-- GoatCounter privacy-friendly analytics (no cookies) -->
     <script data-goatcounter="https://nirs4all.goatcounter.com/count" data-goatcounter-settings='{"path": "/formats"}' async src="//gc.zgo.at/count.js"></script>

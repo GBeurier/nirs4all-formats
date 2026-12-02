@@ -39,7 +39,7 @@ public sealed class Nirs4allFormatsTests : IDisposable
     [Fact]
     public void ReportsVersionsAndReaders()
     {
-        Assert.Equal("0.2.0", Nirs4allFormats.AbiVersion);
+        Assert.Equal("0.3.0", Nirs4allFormats.AbiVersion);
         Assert.Matches(@"^\d+\.\d+\.\d+", Nirs4allFormats.Version);
         Assert.Contains("nirs4all_formats::readers::jcamp", Nirs4allFormats.Readers());
     }
@@ -180,6 +180,11 @@ public sealed class Nirs4allFormatsTests : IDisposable
         Assert.Equal(FormatsStatus.Io, missing.Status);
         var unsupported = Assert.Throws<FormatsException>(() => Nirs4allFormats.Open("mystery.bin", new byte[] { 1, 2, 3 }));
         Assert.Equal(FormatsStatus.UnsupportedFormat, unsupported.Status);
+        var options = new ReadOptions { SingleRecord = true };
+        var pathOptions = Assert.Throws<FormatsException>(() => Nirs4allFormats.Open(Jcamp, options));
+        var memoryOptions = Assert.Throws<FormatsException>(() => Nirs4allFormats.Open("example.dx", File.ReadAllBytes(Jcamp), options));
+        Assert.Equal(FormatsStatus.UnsupportedOptions, pathOptions.Status);
+        Assert.Equal(FormatsStatus.UnsupportedOptions, memoryOptions.Status);
         var records = Nirs4allFormats.Open(Jcamp);
         var target = Assert.Throws<FormatsException>(() => Nirs4allFormats.Write(records, "no-such-target"));
         Assert.Equal(FormatsStatus.UnknownTarget, target.Status);

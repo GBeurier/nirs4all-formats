@@ -154,7 +154,7 @@ fn parse_micronir(bytes: &[u8], source: SourceFile, reader: &str) -> Result<Vec<
         provenance: provenance("viavi-micronir-sam", reader, source, warnings),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(vec![record])
 }
 

@@ -79,31 +79,27 @@ function readBytes(absolute) {
 {
   const primary = path.join(
     repoRoot(),
-    'samples/hyperspectral_cubes/92AV3C.lan'
+    'samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan'
   );
-  if (!fs.existsSync(primary)) {
-    console.warn('skip: ERDAS LAN fixture missing');
-  } else {
-    const dir = path.dirname(primary);
-    const sidecars = {
-      '92AV3C.spc': readBytes(path.join(dir, '92AV3C.spc')),
-      '92AV3GT.GIS': readBytes(path.join(dir, '92AV3GT.GIS')),
-    };
-    const records = wasm.openWithSidecars(
-      '92AV3C.lan',
-      readBytes(primary),
-      sidecars
-    );
-    assert.ok(Array.isArray(records));
-    assert.equal(records.length, 145 * 145, 'ERDAS LAN pixel count');
-    const first = records[0];
-    const signalKey = Object.keys(first.signals)[0];
-    assert.equal(
-      first.signals[signalKey].values.length,
-      220,
-      'ERDAS LAN bands per pixel'
-    );
-  }
+  const dir = path.dirname(primary);
+  const sidecars = {
+    'synthetic_aviris.spc': readBytes(path.join(dir, 'synthetic_aviris.spc')),
+    '92AV3GT.GIS': readBytes(path.join(dir, '92AV3GT.GIS')),
+  };
+  const records = wasm.openWithSidecars(
+    'synthetic_aviris.lan',
+    readBytes(primary),
+    sidecars
+  );
+  assert.ok(Array.isArray(records));
+  assert.equal(records.length, 145 * 145, 'ERDAS LAN pixel count');
+  const first = records[0];
+  const signalKey = Object.keys(first.signals)[0];
+  assert.equal(
+    first.signals[signalKey].values.length,
+    220,
+    'ERDAS LAN bands per pixel'
+  );
 }
 
 // FGI HDF5+XML — decodes in the WASM build now that `fmt-hdf5` is on

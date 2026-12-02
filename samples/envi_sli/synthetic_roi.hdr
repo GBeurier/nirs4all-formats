@@ -1,0 +1,16 @@
+ENVI
+description = {Synthetic scene for hyperspectral ROI contract tests}
+samples = 4
+lines = 3
+bands = 2
+header offset = 7
+file type = ENVI Standard
+data type = 2
+interleave = bip
+byte order = 1
+wavelength units = Nanometers
+wavelength = {710, 530}
+map info = {UTM, 2, 2, 500000, 4100000, 30, 20, 50, North, WGS-84, units=Meters}
+coordinate system string = {PROJCS["WGS 84 / UTM zone 50N",GEOGCS["WGS 84"],UNIT["metre",1]]}
+bbl = {1, 0}
+data ignore value = -9999

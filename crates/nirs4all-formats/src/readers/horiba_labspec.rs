@@ -1022,7 +1022,7 @@ fn build_intensity_record(input: IntensityRecordInput<'_>) -> Result<SpectralRec
         ),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 

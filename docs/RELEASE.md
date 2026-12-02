@@ -1,8 +1,6 @@
 # Release Procedure
 
-This file documents the Phase 6 release pipeline shipped in M4. The
-authoritative workflow lives at
-`.github/workflows/release.yml`.
+The authoritative pipeline is defined in the repository release workflows.
 
 ## Pipeline overview
 
@@ -33,9 +31,9 @@ attached separately by `release-r.yml`.
 
 ## Tag-to-release flow
 
-1. Bump the workspace version in `Cargo.toml` (and `bindings/python/pyproject.toml`).
-2. Update `docs/STATUS.md` "Last Green Gate" with the release tag.
-3. Verify the green gate locally (cargo fmt, test, clippy, sphinx, bindings).
+1. Bump and synchronize the workspace version with `scripts/bump_version.sh`.
+2. Run the [release checks](maintenance/quality_gates.md) on the candidate commit.
+3. Record executed checks, skips and inspected artifacts with the release evidence.
 4. Commit, then tag: `git tag vX.Y.Z && git push --tags`.
 5. CI runs the build/publish fan-out. Python publishes to PyPI, Rust crates
    publish to crates.io, WASM publishes to npm, R source tarballs attach to the
@@ -111,7 +109,7 @@ platform, document the per-OS gating here and add an override under
 
 ## C ABI versioning
 
-`N4FMT_ABI_VERSION` (currently `0.2.0`, defined in
+`N4FMT_ABI_VERSION` (defined in
 `crates/nirs4all-formats-capi/src/lib.rs`) bumps independently from the Rust
 semver:
 

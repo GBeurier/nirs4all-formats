@@ -22,11 +22,11 @@ pub use nirs4all_formats_core::xlsx_cells::{
 };
 pub use nirs4all_formats_core::{
     AxisKind, AxisOrder, Confidence, Error, FormatProbe, Provenance, Result, SidecarResolver,
-    SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
+    SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
 };
 pub use registry::{
     builtin_probes, open_bytes, open_bytes_with_options, open_path, open_path_with_options,
-    open_with_sidecars, open_with_sidecars_and_options, probe_path, reader_catalog,
+    open_with_sidecars, open_with_sidecars_and_options, probe_bytes, probe_path, reader_catalog,
     sidecar_requirements, CubeMask, CubeSelection, CubeWindow, ReadOptions, Reader,
     ReaderCatalogEntry, SidecarRequirement,
 };

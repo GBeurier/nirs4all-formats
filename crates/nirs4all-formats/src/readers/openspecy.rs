@@ -265,7 +265,7 @@ fn build_record(
         provenance: provenance(FORMAT, OpenSpecyReader::reader_name(), source, Vec::new()),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 

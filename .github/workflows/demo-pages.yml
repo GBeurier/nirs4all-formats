@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "demo/**"
+      - "docs/SUPPORTED_FORMATS.md"
       - "bindings/wasm/**"
       - "crates/**"
       - ".github/workflows/demo-pages.yml"
@@ -45,7 +46,7 @@ jobs:
           # release-npm.yml.
           version: 'v0.15.0'
 
-      - name: Generate formats table from FORMAT_MATRIX.md
+      - name: Generate formats table from SUPPORTED_FORMATS.md
         run: python3 demo/gen_formats.py
 
       - name: Build wasm bundle → demo/pkg (served version)

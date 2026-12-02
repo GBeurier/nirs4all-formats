@@ -3,10 +3,8 @@
 nirs4all-formats is one Rust core with thin bindings. Pick the surface you need —
 they all decode through the same readers.
 
-> **Version:** `0.2.9`. The project is in the V1 RC release train; APIs are
-> stable in shape but may still change before 1.0. Tagged releases publish
-> Python wheels, Rust crates, the WASM package, R source tarballs and GitHub
-> Release assets (see [`RELEASE.md`](RELEASE.md)).
+See the [release procedure](RELEASE.md) for wheel availability and
+distribution channels, and [versioning](VERSIONING.md) for compatibility.
 
 ## Python
 
@@ -16,9 +14,9 @@ Requires Python 3.10+.
 pip install nirs4all-formats
 ```
 
-Linux x86_64 and Windows AMD64 wheels ship the native extension, so those
-installs need no Rust toolchain. macOS and Linux aarch64 currently build the
-sdist and therefore need Rust plus the documented native build prerequisites.
+The wheel matrix includes Linux x86_64, Windows AMD64 and macOS arm64.
+Platforms without a wheel build the source distribution and need Rust plus
+the documented native prerequisites.
 NumPy is a base dependency because the public lossless record model uses NumPy
 arrays. Other optional projections pull their own dependencies via extras:
 
@@ -38,14 +36,13 @@ cd bindings/python && maturin develop --release
 
 ## Rust
 
-Add the facade crate to your `Cargo.toml`:
+Add the facade crate to your project.
 
-```toml
-[dependencies]
-nirs4all-formats = "0.2.9"
+```bash
+cargo add nirs4all-formats
 ```
 
-Default features bundle the HDF5, MATLAB and Parquet readers. Build a leaner
+Default features bundle HDF5, MATLAB, Parquet and OpenSpecy. Build a leaner
 core, or target `wasm32`, by turning them off:
 
 ```bash
@@ -59,6 +56,7 @@ cargo build -p nirs4all-formats --no-default-features \
 | `fmt-hdf5` | on | HDF5, NetCDF, Allotrope ADF, FGI XML+HDF5 (pure-Rust HDF5 stack) |
 | `fmt-matlab` | on | MATLAB v5 / v7.3 and prospectr RData (**requires `fmt-hdf5`**) |
 | `fmt-parquet` | on | Arrow / Parquet tables |
+| `fmt-openspecy` | on | OpenSpecy RDS spectroscopy objects |
 
 ## Command-line tool
 
@@ -74,9 +72,9 @@ See the [usage guide](usage.md) and [CLI contract](CLI.md) for commands.
 
 ## R
 
-The package is `nirs4allformats`. With a Rust toolchain present, `R CMD INSTALL`
-builds the native extendr library; without one, it falls back to the
-`nirs4all-formats` CLI transport.
+The complete package is `nirs4allformats`. The
+`nirs4allformats.lite` package omits Parquet. See the [R binding guide](bindings/r.md)
+for binary installation, native builds and the CLI transport.
 
 ```bash
 R CMD INSTALL bindings/r/nirs4allformats
@@ -89,8 +87,9 @@ run from a source checkout where `cargo run -p nirs4all-formats-cli` is availabl
 
 Built with `wasm-pack`. The WASM build compiles `fmt-hdf5`, `fmt-matlab` and
 `fmt-parquet` **on** — the core uses a pure-Rust HDF5 stack and
-browser-compatible compression, so every reader family is available in the
-browser. Check `features()` at runtime to confirm.
+browser-compatible compression. Browser availability depends on the
+compiled profile and whether the reader supports memory input. Check
+`features()` and `readerCatalog()` at runtime.
 
 ```bash
 # Browser (ES modules)

@@ -23,22 +23,10 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
 ///   [`String::from_utf8_lossy`];
 /// - NUL bytes (`\0`) are replaced with ASCII spaces, because every
 ///   format we currently consume treats embedded NULs as filler or
-///   end-of-record padding rather than meaningful content. Vendors that
-///   embed NUL in metadata strings would lose data; if such a fixture
-///   ever lands, switch the caller to
-///   [`text_lossy_from_bytes_keep_nul`].
+///   end-of-record padding rather than meaningful content.
 pub fn text_lossy_from_bytes(name: &Path, bytes: &[u8]) -> (String, SourceFile) {
     let source = SourceFile::from_bytes(name, bytes, "primary");
     (String::from_utf8_lossy(bytes).replace('\0', " "), source)
-}
-
-/// Variant of [`text_lossy_from_bytes`] that preserves embedded NUL
-/// bytes. Currently unused by built-in readers; provided for
-/// downstream consumers whose vendor files embed NUL in metadata.
-#[allow(dead_code)]
-pub fn text_lossy_from_bytes_keep_nul(name: &Path, bytes: &[u8]) -> (String, SourceFile) {
-    let source = SourceFile::from_bytes(name, bytes, "primary");
-    (String::from_utf8_lossy(bytes).into_owned(), source)
 }
 
 pub fn metadata_from_pairs(pairs: Vec<(String, String)>) -> BTreeMap<String, Value> {
@@ -63,7 +51,7 @@ pub fn provenance(
         reader_version: env!("CARGO_PKG_VERSION").to_string(),
         sources: vec![source],
         parsed_at_utc: None,
-        record_schema_version: "0.2.0".to_string(),
+        record_schema_version: nirs4all_formats_core::RECORD_SCHEMA_VERSION.to_string(),
         warnings,
     }
 }
@@ -112,7 +100,7 @@ pub fn single_signal_record(
         provenance: provenance(format, reader, source, warnings),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 
@@ -133,7 +121,7 @@ pub fn record_from_signals(
         provenance: provenance(format, reader, source, warnings),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 
@@ -143,6 +131,53 @@ pub fn parse_number(value: &str) -> Option<f64> {
         return None;
     }
     normalized.parse::<f64>().ok()
+}
+
+/// Parse tab-delimited or whitespace-delimited vendor measurements.
+pub fn measurement_line(
+    format: &str,
+    line_number: usize,
+    line: &str,
+    labels: &[&str],
+) -> Result<Vec<f64>> {
+    if line.contains('\t') {
+        measurement_row(format, line_number, line.split('\t'), labels)
+    } else {
+        measurement_row(format, line_number, line.split_whitespace(), labels)
+    }
+}
+
+/// Parse an exact-width vendor measurement row without compressing its fields.
+fn measurement_row<'a>(
+    format: &str,
+    line_number: usize,
+    mut fields: impl Iterator<Item = &'a str>,
+    labels: &[&str],
+) -> Result<Vec<f64>> {
+    let bad_field = |index: usize, label: &str, reason: &str| {
+        nirs4all_formats_core::Error::InvalidRecord(format!(
+            "{format} data line {line_number}, field {} ({label}): {reason}",
+            index + 1
+        ))
+    };
+    let mut values = Vec::with_capacity(labels.len());
+    for (index, label) in labels.iter().enumerate() {
+        let field = fields
+            .next()
+            .filter(|field| !field.trim().is_empty())
+            .ok_or_else(|| bad_field(index, label, "missing field"))?;
+        let value =
+            parse_number(field).ok_or_else(|| bad_field(index, label, "expected a number"))?;
+        // IEEE NaN is a missing measurement only in a signal column.
+        if !(value.is_finite() || index > 0 && value.is_nan()) {
+            return Err(bad_field(index, label, "expected a finite number"));
+        }
+        values.push(value);
+    }
+    if fields.next().is_some() {
+        return Err(bad_field(labels.len(), "extra field", "unexpected column"));
+    }
+    Ok(values)
 }
 
 pub fn split_delimited(line: &str, delimiter: char) -> Vec<String> {

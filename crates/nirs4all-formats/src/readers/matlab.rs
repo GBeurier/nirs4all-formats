@@ -127,8 +127,9 @@ impl Reader for MatlabReader {
         name: &Path,
         bytes: &[u8],
         sidecars: &Arc<dyn SidecarResolver>,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
+        options.require_default(self.name())?;
         read_inner(self.name(), name, bytes, sidecars)
     }
 }
@@ -998,7 +999,7 @@ fn record_from_parts(
         provenance: provenance(format, reader, source, Vec::new()),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 

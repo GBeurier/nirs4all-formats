@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use extendr_api::{prelude::*, Result as RResult};
 use nirs4all_formats::{
-    open_bytes_with_options, open_path_with_options, open_with_sidecars_and_options, probe_path,
-    software_catalog, walk_path, write_records, writer_catalog, CubeMask, CubeWindow,
-    InMemorySidecars, ReadOptions, SidecarResolver, WalkOptions, WalkOutcome, WriteOptions,
+    export_targets, open_bytes_with_options, open_path_with_options,
+    open_with_sidecars_and_options, probe_path, walk_path, write_records, InMemorySidecars,
+    ReadOptions, SidecarResolver, WalkOptions, WalkOutcome, WriteOptions,
 };
 
 fn to_string<T: serde::Serialize>(value: &T) -> std::result::Result<String, Error> {
@@ -42,21 +42,11 @@ fn nirs4allformats_native_probe(path: &str) -> RResult<String> {
 }
 
 /// Read a file and return JSON-encoded records.
-/// Optional cube selection: pass `rows`/`cols` as length-2 integer vectors
-/// (use `NA` as the unbounded end) or `pixels` as a two-column integer matrix
-/// (`row`, `col`).
+/// The options JSON uses the shared `ReadOptions` schema.
 /// @export
 #[extendr]
-fn nirs4allformats_native_read(
-    path: &str,
-    rows: Nullable<Integers>,
-    cols: Nullable<Integers>,
-    pixels: Nullable<RMatrix<i32>>,
-) -> RResult<String> {
-    let rows_opt = window_from_integers(rows, "rows")?;
-    let cols_opt = window_from_integers(cols, "cols")?;
-    let pixels_opt = pixels_from_matrix(pixels)?;
-    let options = build_options(rows_opt, cols_opt, pixels_opt)?;
+fn nirs4allformats_native_read(path: &str, options: &str) -> RResult<String> {
+    let options: ReadOptions = unwrap_or_throw(serde_json::from_str(options));
     let records = unwrap_or_throw(open_path_with_options(path, &options));
     to_string(&records)
 }
@@ -65,17 +55,8 @@ fn nirs4allformats_native_read(
 /// records. The file name drives extension-based sniffing and provenance.
 /// @export
 #[extendr]
-fn nirs4allformats_native_read_bytes(
-    name: &str,
-    bytes: &[u8],
-    rows: Nullable<Integers>,
-    cols: Nullable<Integers>,
-    pixels: Nullable<RMatrix<i32>>,
-) -> RResult<String> {
-    let rows_opt = window_from_integers(rows, "rows")?;
-    let cols_opt = window_from_integers(cols, "cols")?;
-    let pixels_opt = pixels_from_matrix(pixels)?;
-    let options = build_options(rows_opt, cols_opt, pixels_opt)?;
+fn nirs4allformats_native_read_bytes(name: &str, bytes: &[u8], options: &str) -> RResult<String> {
+    let options: ReadOptions = unwrap_or_throw(serde_json::from_str(options));
     let records = unwrap_or_throw(open_bytes_with_options(name, bytes, &options));
     to_string(&records)
 }
@@ -90,14 +71,9 @@ fn nirs4allformats_native_read_with_sidecars(
     name: &str,
     bytes: &[u8],
     sidecars: List,
-    rows: Nullable<Integers>,
-    cols: Nullable<Integers>,
-    pixels: Nullable<RMatrix<i32>>,
+    options: &str,
 ) -> RResult<String> {
-    let rows_opt = window_from_integers(rows, "rows")?;
-    let cols_opt = window_from_integers(cols, "cols")?;
-    let pixels_opt = pixels_from_matrix(pixels)?;
-    let options = build_options(rows_opt, cols_opt, pixels_opt)?;
+    let options: ReadOptions = unwrap_or_throw(serde_json::from_str(options));
     let mut resolver = InMemorySidecars::new();
     for (key, value) in sidecars.iter() {
         let raw = value
@@ -164,10 +140,7 @@ fn nirs4allformats_native_walk(
 /// @export
 #[extendr]
 fn nirs4allformats_native_export_targets() -> RResult<String> {
-    to_string(&serde_json::json!({
-        "formats": writer_catalog(),
-        "software": software_catalog(),
-    }))
+    to_string(&export_targets())
 }
 
 /// Read a file, save it to another format and return a JSON report.
@@ -188,84 +161,8 @@ fn nirs4allformats_native_convert(
         "format": output.format,
         "files": files,
         "losses": output.losses,
+        "conversions": output.conversions,
     }))
-}
-
-fn window_from_integers(
-    value: Nullable<Integers>,
-    label: &str,
-) -> RResult<Option<(usize, Option<usize>)>> {
-    let Nullable::NotNull(values) = value else {
-        return Ok(None);
-    };
-    if values.len() != 2 {
-        return Err(Error::Other(format!("{label} must have length 2")));
-    }
-    let start = Option::<i32>::from(values[0])
-        .ok_or_else(|| Error::Other(format!("{label} start must not be NA")))?;
-    let end = values[1];
-    if start < 0 {
-        return Err(Error::Other(format!("{label} start must be >= 0")));
-    }
-    let end_opt = match Option::<i32>::from(end) {
-        None => None,
-        Some(e) => {
-            if e < 0 {
-                return Err(Error::Other(format!("{label} end must be >= 0")));
-            }
-            Some(e as usize)
-        }
-    };
-    Ok(Some((start as usize, end_opt)))
-}
-
-fn pixels_from_matrix(matrix: Nullable<RMatrix<i32>>) -> RResult<Option<Vec<(usize, usize)>>> {
-    let Nullable::NotNull(matrix) = matrix else {
-        return Ok(None);
-    };
-    if matrix.ncols() != 2 {
-        return Err(Error::Other(
-            "pixels must be a two-column integer matrix (row, col)".into(),
-        ));
-    }
-    let rows = matrix.nrows();
-    let data = matrix.data();
-    let mut out = Vec::with_capacity(rows);
-    for row in 0..rows {
-        let r = data[row];
-        let c = data[row + rows];
-        if r < 0 || c < 0 {
-            return Err(Error::Other(format!(
-                "pixels must be non-negative, got ({r}, {c})"
-            )));
-        }
-        out.push((r as usize, c as usize));
-    }
-    Ok(Some(out))
-}
-
-fn build_options(
-    rows: Option<(usize, Option<usize>)>,
-    cols: Option<(usize, Option<usize>)>,
-    pixels: Option<Vec<(usize, usize)>>,
-) -> RResult<ReadOptions> {
-    let has_window = rows.is_some() || cols.is_some();
-    let has_mask = pixels.is_some();
-    if has_window && has_mask {
-        return Err(Error::Other(
-            "rows/cols cannot be combined with pixels".into(),
-        ));
-    }
-    if let Some(pixels) = pixels {
-        return Ok(ReadOptions::default().with_cube_mask(CubeMask::new(pixels)));
-    }
-    if has_window {
-        let (row_start, row_end) = rows.unwrap_or((0, None));
-        let (col_start, col_end) = cols.unwrap_or((0, None));
-        return Ok(ReadOptions::default()
-            .with_cube_window(CubeWindow::new(row_start, row_end, col_start, col_end)));
-    }
-    Ok(ReadOptions::default())
 }
 
 extendr_module! {

@@ -15,14 +15,16 @@ fail with a clear report when records disagree on the feature axis.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
-from ._compat import open_records
+from ._compat import _native, open_records
 
 # Reserved metadata column prefix used to carry provenance / quality flags into
 # nirs4all SpectroDataset without colliding with sample metadata.
@@ -30,15 +32,23 @@ _RESERVED = "nirs4all_formats."
 _NIRS4ALL_UNITS = {"cm-1", "nm", "none", "text", "index"}
 
 
+def _validate_record_dicts(payload: Sequence[Mapping[str, Any]]) -> None:
+    if not payload:
+        return
+    if _native is None:
+        raise RuntimeError("record dictionary import requires the native PyO3 extension")
+    _native._validate_records([dict(record) for record in payload])
+
+
 @dataclass(frozen=True)
 class SpectralAxis:
-    values: np.ndarray
+    values: NDArray[np.float64]
     unit: str
     kind: str
     order: str
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "SpectralAxis":
+    def from_dict(cls, payload: Mapping[str, Any]) -> SpectralAxis:
         return cls(
             values=np.asarray(payload.get("values", []), dtype=float),
             unit=str(payload.get("unit", "index")),
@@ -57,7 +67,7 @@ class SpectralArray:
     """
 
     axis: SpectralAxis
-    values: np.ndarray
+    values: NDArray[np.float64]
     shape: tuple[int, ...]
     dims: tuple[str, ...]
     coords: dict[str, SpectralAxis]
@@ -67,7 +77,7 @@ class SpectralArray:
     source: str
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "SpectralArray":
+    def from_dict(cls, payload: Mapping[str, Any]) -> SpectralArray:
         shape = tuple(int(extent) for extent in payload.get("shape", []))
         flat = np.asarray(payload.get("values", []), dtype=float)
         values = flat.reshape(shape) if shape else flat
@@ -103,7 +113,7 @@ class SpectralArray:
     def to_xarray(self) -> Any:
         """Return an ``xarray.DataArray`` (dims + coords). Requires xarray."""
 
-        import xarray as xr  # type: ignore[import-not-found]
+        xr = import_module("xarray")
 
         coords = {dim: self.coordinate(dim).values for dim in self.dims}
         return xr.DataArray(self.values, dims=list(self.dims), coords=coords, name=self.role)
@@ -117,7 +127,7 @@ class SourceFile:
     role: str
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "SourceFile":
+    def from_dict(cls, payload: Mapping[str, Any]) -> SourceFile:
         return cls(
             path=str(payload.get("path", "")),
             archive=payload.get("archive"),
@@ -137,7 +147,7 @@ class Provenance:
     warnings: tuple[str, ...]
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "Provenance":
+    def from_dict(cls, payload: Mapping[str, Any]) -> Provenance:
         return cls(
             format=str(payload.get("format", "unknown")),
             reader=str(payload.get("reader", "")),
@@ -159,7 +169,14 @@ class SpectralRecord:
     quality_flags: tuple[str, ...]
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "SpectralRecord":
+    def from_dict(cls, payload: Mapping[str, Any]) -> SpectralRecord:
+        """Import a dictionary validated against the Rust record schema."""
+
+        _validate_record_dicts([payload])
+        return cls._from_decoded_dict(payload)
+
+    @classmethod
+    def _from_decoded_dict(cls, payload: Mapping[str, Any]) -> SpectralRecord:
         signals = {
             str(name): SpectralArray.from_dict(arr)
             for name, arr in (payload.get("signals") or {}).items()
@@ -183,17 +200,22 @@ class SpectralRecordSet:
 
     # ----- builders -------------------------------------------------------
     @classmethod
-    def from_dicts(cls, payload: Sequence[Mapping[str, Any]]) -> "SpectralRecordSet":
-        records = tuple(SpectralRecord.from_dict(r) for r in payload)
-        schema = (
-            records[0].provenance.record_schema_version if records else ""
-        )
+    def from_dicts(cls, payload: Sequence[Mapping[str, Any]]) -> SpectralRecordSet:
+        """Import dictionaries validated against the Rust record schema."""
+
+        _validate_record_dicts(payload)
+        return cls._from_decoded_dicts(payload)
+
+    @classmethod
+    def _from_decoded_dicts(cls, payload: Sequence[Mapping[str, Any]]) -> SpectralRecordSet:
+        records = tuple(SpectralRecord._from_decoded_dict(record) for record in payload)
+        schema = records[0].provenance.record_schema_version if records else ""
         return cls(records=records, schema_version=schema)
 
     def __len__(self) -> int:
         return len(self.records)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[SpectralRecord]:
         return iter(self.records)
 
     def signal_names(self) -> list[str]:
@@ -216,7 +238,7 @@ class SpectralRecordSet:
     # ----- projection core ------------------------------------------------
     def _project(
         self, signal: str | None, feature_dim: str
-    ) -> tuple[np.ndarray, np.ndarray, str, list[dict[str, Any]]]:
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], str, list[dict[str, Any]]]:
         """Flatten one signal into ``(X, feature_axis_values, unit, sample_meta)``.
 
         The feature dimension becomes columns; every other dimension becomes
@@ -225,35 +247,33 @@ class SpectralRecordSet:
         """
 
         name = signal or self.default_signal()
-        feature_axis: np.ndarray | None = None
-        feature_unit = "index"
-        signatures: list[tuple[int, float, float]] = []
+        feature_axis: SpectralAxis | None = None
+        reference_index = 0
         # First pass: establish and validate the feature axis.
-        for record in self.records:
+        for index, record in enumerate(self.records):
             array = record.signals.get(name)
             if array is None:
                 continue
             axis = array.coordinate(feature_dim)
-            sig = (len(axis.values), float(axis.values[0]), float(axis.values[-1]))
             if feature_axis is None:
-                feature_axis = axis.values
-                feature_unit = axis.unit
-                signatures.append(sig)
-            elif not np.array_equal(axis.values, feature_axis):
-                if sig not in signatures:
-                    signatures.append(sig)
+                feature_axis = axis
+                reference_index = index
+            elif (
+                axis.unit != feature_axis.unit
+                or axis.kind != feature_axis.kind
+                or not np.array_equal(axis.values, feature_axis.values)
+            ):
+                raise ValueError(
+                    "cannot project records with different feature axes (strict mode). "
+                    f"signal {name!r} dim {feature_dim!r} has different values, units or "
+                    f"kinds at record indices {reference_index} and {index}. Convert or "
+                    "resample before projecting, or select a homogeneous subset."
+                )
         if feature_axis is None:
             raise ValueError(f"no record carries signal {name!r}")
-        if len(signatures) > 1:
-            raise ValueError(
-                "cannot project records with different feature axes (strict mode). "
-                f"signal {name!r} dim {feature_dim!r} has {len(signatures)} distinct "
-                f"axis signatures (len, first, last): {signatures}. Resample with "
-                "nirs4all before projecting, or select a homogeneous subset."
-            )
-        n_features = feature_axis.shape[0]
+        n_features = feature_axis.values.shape[0]
 
-        rows: list[np.ndarray] = []
+        rows: list[NDArray[np.float64]] = []
         sample_meta: list[dict[str, Any]] = []
         for index, record in enumerate(self.records):
             array = record.signals.get(name)
@@ -277,7 +297,7 @@ class SpectralRecordSet:
                             float(coord.values[position]) if coord is not None else int(position)
                         )
                 sample_meta.append(self._base_meta(record, index, coord_values))
-        return np.asarray(rows, dtype=float), feature_axis, feature_unit, sample_meta
+        return np.asarray(rows, dtype=float), feature_axis.values, feature_axis.unit, sample_meta
 
     @staticmethod
     def _base_meta(record: SpectralRecord, index: int, extra: Mapping[str, Any]) -> dict[str, Any]:
@@ -315,14 +335,12 @@ class SpectralRecordSet:
             for key in record.targets:
                 if key not in names:
                     names.append(key)
-        return {
-            name: [record.targets.get(name) for record in self.records] for name in names
-        }
+        return {name: [record.targets.get(name) for record in self.records] for name in names}
 
     # ----- projections ----------------------------------------------------
     def to_numpy(
         self, *, signal: str | None = None, feature_dim: str = "x"
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Return ``(X[n_samples, n_features], feature_axis_values)``."""
 
         x, axis, _unit, _meta = self._project(signal, feature_dim)
@@ -340,7 +358,9 @@ class SpectralRecordSet:
                 # Multi-dimensional arrays are flattened along the "x" axis;
                 # each non-x position becomes a separate sample_in_record.
                 axis_values = array.axis.values
-                flat = np.moveaxis(array.values, array.x_dim_index, -1).reshape(-1, len(axis_values))
+                flat = np.moveaxis(array.values, array.x_dim_index, -1).reshape(
+                    -1, len(axis_values)
+                )
                 for sample_index in range(flat.shape[0]):
                     for point, (coord, value) in enumerate(zip(axis_values, flat[sample_index])):
                         rows.append(
@@ -356,18 +376,16 @@ class SpectralRecordSet:
                         )
         return pd.DataFrame(rows)
 
-    def _wide_table(
-        self, signal: str | None, feature_dim: str
-    ) -> dict[str, list[Any]]:
+    def _wide_table(self, signal: str | None, feature_dim: str) -> dict[str, list[Any]]:
         """Ordered column dict shared by ``to_pandas`` and ``to_polars``:
         metadata + reserved provenance columns, per-record targets broadcast
         onto sample rows, then one ``x_<axis>`` column per feature."""
 
         x, axis, _unit, meta = self._project(signal, feature_dim)
         record_index = [int(m[f"{_RESERVED}record_index"]) for m in meta]
-        table: dict[str, list[Any]] = {
-            key: [row.get(key) for row in meta] for key in meta[0]
-        } if meta else {}
+        table: dict[str, list[Any]] = (
+            {key: [row.get(key) for row in meta] for key in meta[0]} if meta else {}
+        )
         for name, values in self._targets().items():
             table[name] = [values[i] for i in record_index]
         for col, coord in enumerate(axis):
@@ -396,15 +414,17 @@ class SpectralRecordSet:
         """Return a scikit-learn ``Bunch`` with data/target/feature_names."""
 
         try:
-            from sklearn.utils import Bunch
+            bunch_class = import_module("sklearn.utils").Bunch
         except ImportError:
 
-            class Bunch(dict):  # type: ignore[no-redef]
+            class Bunch(dict[str, Any]):
                 def __getattr__(self, key: str) -> Any:
                     try:
                         return self[key]
                     except KeyError as exc:
                         raise AttributeError(key) from exc
+
+            bunch_class = Bunch
 
         x, axis, _unit, meta = self._project(signal, "x")
         targets = self._targets()
@@ -413,7 +433,7 @@ class SpectralRecordSet:
         if target_name is not None:
             record_index = [int(m[f"{_RESERVED}record_index"]) for m in meta]
             y = _target_array([targets[target_name][i] for i in record_index])
-        return Bunch(
+        return bunch_class(
             data=x,
             target=y,
             target_name=target_name,
@@ -425,7 +445,7 @@ class SpectralRecordSet:
     def to_torch(self, *, signal: str | None = None, target: str | None = None) -> Any:
         """Return a torch ``TensorDataset``-like object (float32)."""
 
-        import torch  # type: ignore[import-not-found]
+        torch = import_module("torch")
 
         bunch = self.to_sklearn(signal=signal, target=target)
         x = torch.as_tensor(np.asarray(bunch.data), dtype=torch.float32)
@@ -449,13 +469,13 @@ class SpectralRecordSet:
         (the 1-sample-per-record case); mixed N-D geometries raise.
         """
 
-        from nirs4all.data import SpectroDataset  # type: ignore[import-not-found]
+        spectro_dataset_class = import_module("nirs4all.data").SpectroDataset
 
         chosen = list(signals) if signals is not None else self.signal_names()
         if not chosen:
             raise ValueError("record set has no signals to project")
 
-        blocks: list[np.ndarray] = []
+        blocks: list[NDArray[np.float32]] = []
         headers: list[list[str]] = []
         units: list[str] = []
         signal_types: list[str] = []
@@ -481,7 +501,7 @@ class SpectralRecordSet:
             )
             signal_types.append(present)
 
-        dataset = SpectroDataset(name=name)
+        dataset = spectro_dataset_class(name=name)
         dataset.add_samples(blocks, headers=headers, header_unit=units)
         for src, signal_type in enumerate(signal_types):
             if signal_type and signal_type != "unknown":
@@ -491,9 +511,7 @@ class SpectralRecordSet:
         target_name = target or (next(iter(targets)) if len(targets) == 1 else None)
         if target_name is not None and reference_meta is not None:
             record_index = [int(m[f"{_RESERVED}record_index"]) for m in reference_meta]
-            dataset.add_targets(
-                _target_array([targets[target_name][i] for i in record_index])
-            )
+            dataset.add_targets(_target_array([targets[target_name][i] for i in record_index]))
 
         if reference_meta is not None:
             import pandas as pd
@@ -506,7 +524,7 @@ class SpectralRecordSet:
         return dataset
 
 
-def _target_array(values: list[Any]) -> np.ndarray:
+def _target_array(values: list[Any]) -> NDArray[Any]:
     """Target values as an array, with NaN for missing numbers."""
 
     numeric = all(
@@ -518,11 +536,19 @@ def _target_array(values: list[Any]) -> np.ndarray:
     return np.asarray(values)
 
 
-def open_recordset(path: str | Path, *, single_record: bool = False) -> SpectralRecordSet:
+def open_recordset(
+    path: str | Path,
+    *,
+    rows: tuple[int, int | None] | None = None,
+    cols: tuple[int, int | None] | None = None,
+    pixels: Sequence[tuple[int, int]] | None = None,
+    single_record: bool = False,
+) -> SpectralRecordSet:
     """Read a file losslessly into a :class:`SpectralRecordSet`.
 
     ``single_record=True`` asks cube readers to emit one N-dimensional record
     (``dims = ["row", "col", "x"]``) instead of one record per pixel.
     """
 
-    return SpectralRecordSet.from_dicts(open_records(path, single_record=single_record))
+    records = open_records(path, rows=rows, cols=cols, pixels=pixels, single_record=single_record)
+    return SpectralRecordSet._from_decoded_dicts(records)

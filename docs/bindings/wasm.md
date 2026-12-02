@@ -21,11 +21,11 @@ under `pkg/` / `pkg-node/`.
 
 | Function | Signature | Returns |
 |---|---|---|
-| `version()` | `() => string` | Crate version, e.g. `"0.2.9"`. |
+| `version()` | `() => string` | Crate version, as a string. |
 | `features()` | `() => { hdf5: boolean, matlab: boolean, parquet: boolean }` | Which format features this bundle was compiled with. |
 | `probeBytes(filename, bytes)` | `(string, Uint8Array) => Probe[]` | Ordered candidate readers (best first). |
-| `openBytes(filename, bytes)` | `(string, Uint8Array) => SpectralRecord[]` | Decoded records (single-file formats). |
-| `openWithSidecars(filename, bytes, sidecars)` | `(string, Uint8Array, Record<string, Uint8Array>) => SpectralRecord[]` | Decoded records for sidecar-bearing formats. |
+| `openBytes(filename, bytes, options?)` | `(string, Uint8Array, ReadOptions?) => SpectralRecord[]` | Decoded records (single-file formats). |
+| `openWithSidecars(filename, bytes, sidecars, options?)` | `(string, Uint8Array, Record<string, Uint8Array>, ReadOptions?) => SpectralRecord[]` | Decoded records for sidecar-bearing formats. |
 
 `init()` (the default export) must be awaited once before any call.
 
@@ -33,13 +33,14 @@ The `filename` argument is required because several sniffers disambiguate by
 extension (`.lan`, `.spc`, `.hdr`, …). Only the first 8 KB of `bytes` is used for
 probing; pass the whole buffer or just the head.
 
+Supply `{ rows: [2, 3], cols: [4, 6], single_record: true }` to read a rectangular cube window. Alternatively, `pixels: [[2, 4], [2, 5]]` requests ordered pixel records. The Rust owner validates the options. Use `sidecarRequirements(filename, bytes)` to discover required and optional companions before opening.
+
 ### Shapes
 
 - **Probe** — `{ format, reader, confidence, reason }`.
 - **SpectralRecord** — the same JSON shape as `nirs4all-formats read-json`:
   `{ signals, signal_type, targets, metadata, provenance, quality_flags }`. See
-  the [data model](../DATA_MODEL.md). (JSON cannot represent `NaN`/`Inf`; use the
-  native or Python path when signal values may be non-finite.)
+  the [data model](../DATA_MODEL.md). JS records can hold non-finite numbers and BigInt metadata. Numeric shape extents are plain JS numbers.
 
 ## Example
 

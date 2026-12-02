@@ -227,8 +227,9 @@ impl Reader for NetcdfReader {
         name: &Path,
         bytes: &[u8],
         sidecars: &Arc<dyn SidecarResolver>,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
+        options.require_default(self.name())?;
         read_inner(self.name(), name, bytes, sidecars)
     }
 }
@@ -575,7 +576,7 @@ fn build_microtops_records(input: MicrotopsBuildInput<'_>) -> Result<Vec<Spectra
             ),
             quality_flags: Vec::new(),
         };
-        record.validate()?;
+        record.validate_envelope()?;
         records.push(record);
     }
     Ok(records)
@@ -1424,7 +1425,7 @@ fn read_arm_surfspecalb_hdf5_records(
             ),
             quality_flags,
         };
-        record.validate()?;
+        record.validate_envelope()?;
         records.push(record);
     }
     if records.is_empty() {
@@ -1788,7 +1789,7 @@ fn read_arm_mfrsr_records(
             provenance,
             quality_flags,
         };
-        record.validate()?;
+        record.validate_envelope()?;
         records.push(record);
     }
     Ok(records)

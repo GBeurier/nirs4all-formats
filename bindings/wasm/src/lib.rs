@@ -14,15 +14,33 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nirs4all_formats::{
-    builtin_probes, export_targets as export_targets_native, open_bytes as open_bytes_native,
-    open_with_sidecars as open_with_sidecars_native, plan_conversion as plan_conversion_native,
+    export_targets as export_targets_native, open_bytes_with_options as open_bytes_native,
+    open_with_sidecars_and_options as open_with_sidecars_native,
+    plan_conversion as plan_conversion_native, probe_bytes as probe_bytes_native,
     reader_catalog as reader_catalog_native, sidecar_requirements as sidecar_requirements_native,
     write_records as write_records_native, AppliedConversion, InMemorySidecars, PlanOptions,
-    SidecarResolver, SpectralRecord, WriteLoss, WriteOptions,
+    SidecarResolver, SpectralRecord, WriteError, WriteLoss, WriteOptions,
 };
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
 use wasm_bindgen::prelude::*;
+
+fn error_with_code(error: impl std::fmt::Display, code: &str) -> JsValue {
+    let exception = js_sys::Error::new(&error.to_string());
+    let code = JsValue::from_str(code);
+    if let Err(error) = js_sys::Reflect::set(&exception, &"code".into(), &code) {
+        return error;
+    }
+    exception.into()
+}
+
+fn read_error(error: nirs4all_formats::Error) -> JsValue {
+    error_with_code(&error, error.code())
+}
+
+fn write_error(error: WriteError) -> JsValue {
+    error_with_code(&error, error.code())
+}
 
 fn js_serializer() -> Serializer {
     // Produce plain JS objects (not Map). 64-bit integers are emitted as BigInt
@@ -111,8 +129,7 @@ pub fn reader_catalog() -> Result<JsValue, JsError> {
 /// the same.
 #[wasm_bindgen(js_name = probeBytes)]
 pub fn probe_bytes(filename: &str, bytes: &[u8]) -> Result<JsValue, JsError> {
-    let head_len = bytes.len().min(8192);
-    let probes = builtin_probes(&bytes[..head_len], Path::new(filename));
+    let probes = probe_bytes_native(filename, bytes);
     probes
         .serialize(&js_serializer())
         .map_err(|err| JsError::new(&err.to_string()))
@@ -137,12 +154,20 @@ pub fn sidecar_requirements(filename: &str, bytes: &[u8]) -> Result<JsValue, JsE
 /// Single-file HDF5 / NetCDF payloads decode directly through this entry
 /// point now that `fmt-hdf5` is on.
 #[wasm_bindgen(js_name = openBytes)]
-pub fn open_bytes(filename: &str, bytes: &[u8]) -> Result<JsValue, JsError> {
-    let records = open_bytes_native(Path::new(filename), bytes)
-        .map_err(|err| JsError::new(&err.to_string()))?;
+pub fn open_bytes(
+    filename: &str,
+    bytes: &[u8],
+    options: Option<js_sys::Object>,
+) -> Result<JsValue, JsValue> {
+    let records = open_bytes_native(
+        Path::new(filename),
+        bytes,
+        &json_options(options.into(), "read options")?,
+    )
+    .map_err(read_error)?;
     records
         .serialize(&js_serializer())
-        .map_err(|err| JsError::new(&err.to_string()))
+        .map_err(|err| JsError::new(&err.to_string()).into())
 }
 
 /// Decode a file by name + bytes plus a map of sidecar names → byte
@@ -155,7 +180,8 @@ pub fn open_with_sidecars(
     filename: &str,
     bytes: &[u8],
     sidecars: JsValue,
-) -> Result<JsValue, JsError> {
+    options: Option<js_sys::Object>,
+) -> Result<JsValue, JsValue> {
     let map: HashMap<String, Vec<u8>> = serde_wasm_bindgen::from_value(sidecars)
         .map_err(|err| JsError::new(&format!("sidecars must be an object of Uint8Array: {err}")))?;
     let mut resolver = InMemorySidecars::new();
@@ -163,11 +189,16 @@ pub fn open_with_sidecars(
         resolver.insert(PathBuf::from(key), value);
     }
     let arc: Arc<dyn SidecarResolver> = Arc::new(resolver);
-    let records = open_with_sidecars_native(Path::new(filename), bytes, arc)
-        .map_err(|err| JsError::new(&err.to_string()))?;
+    let records = open_with_sidecars_native(
+        Path::new(filename),
+        bytes,
+        arc,
+        &json_options(options.into(), "read options")?,
+    )
+    .map_err(read_error)?;
     records
         .serialize(&js_serializer())
-        .map_err(|err| JsError::new(&err.to_string()))
+        .map_err(|err| JsError::new(&err.to_string()).into())
 }
 
 /// Export formats, software presets and the requirements of each format.
@@ -189,29 +220,30 @@ pub fn plan_conversion(
     records: JsValue,
     target: Option<String>,
     options: JsValue,
-) -> Result<JsValue, JsError> {
+) -> Result<JsValue, JsValue> {
     let records: Vec<SpectralRecord> = serde_wasm_bindgen::from_value(records)
-        .map_err(|err| JsError::new(&format!("invalid records: {err}")))?;
+        .map_err(|err| error_with_code(format!("invalid records: {err}"), "invalid_argument"))?;
     let options: PlanOptions = json_options(options, "plan options")?;
-    let plan = plan_conversion_native(&records, target.as_deref(), &options)
-        .map_err(|err| JsError::new(&err.to_string()))?;
+    let plan =
+        plan_conversion_native(&records, target.as_deref(), &options).map_err(write_error)?;
     plan.serialize(&export_serializer())
-        .map_err(|err| JsError::new(&err.to_string()))
+        .map_err(|err| error_with_code(err, "internal"))
 }
 
 /// Options object decoded through JSON, so unknown keys are refused.
 fn json_options<T: serde::de::DeserializeOwned + Default>(
     options: JsValue,
     what: &str,
-) -> Result<T, JsError> {
+) -> Result<T, JsValue> {
     if options.is_undefined() || options.is_null() {
         return Ok(T::default());
     }
     serde_wasm_bindgen::from_value::<serde_json::Value>(options)
-        .map_err(|err| JsError::new(&format!("invalid {what}: {err}")))
+        .map_err(|err| error_with_code(format!("invalid {what}: {err}"), "invalid_argument"))
         .and_then(|value| {
-            serde_json::from_value(value)
-                .map_err(|err| JsError::new(&format!("invalid {what}: {err}")))
+            serde_json::from_value(value).map_err(|err| {
+                error_with_code(format!("invalid {what}: {err}"), "invalid_argument")
+            })
         })
 }
 
@@ -222,13 +254,12 @@ fn json_options<T: serde::de::DeserializeOwned + Default>(
 /// `delimiter` and `zip`. Returns `{ format, files: [{ name, media_type,
 /// bytes }], losses, conversions }`.
 #[wasm_bindgen(js_name = writeRecords)]
-pub fn write_records(records: JsValue, target: &str, options: JsValue) -> Result<JsValue, JsError> {
+pub fn write_records(records: JsValue, target: &str, options: JsValue) -> Result<JsValue, JsValue> {
     let records: Vec<SpectralRecord> = serde_wasm_bindgen::from_value(records)
-        .map_err(|err| JsError::new(&format!("invalid records: {err}")))?;
+        .map_err(|err| error_with_code(format!("invalid records: {err}"), "invalid_argument"))?;
     // Through a JSON value: struct decoding from JS skips unknown keys.
     let options: WriteOptions = json_options(options, "export options")?;
-    let output = write_records_native(&records, target, &options)
-        .map_err(|err| JsError::new(&err.to_string()))?;
+    let output = write_records_native(&records, target, &options).map_err(write_error)?;
     JsOutput {
         format: output.format,
         files: output
@@ -244,7 +275,7 @@ pub fn write_records(records: JsValue, target: &str, options: JsValue) -> Result
         conversions: &output.conversions,
     }
     .serialize(&export_serializer())
-    .map_err(|err| JsError::new(&err.to_string()))
+    .map_err(|err| error_with_code(err, "internal"))
 }
 
 #[derive(Serialize)]

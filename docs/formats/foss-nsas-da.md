@@ -142,6 +142,13 @@ Only a temporary reference copy's declared count is repaired for conformance;
 original files are never modified. Neither the generic SPC reader's behavior
 nor the physical acquisition order is changed.
 
+The independent review found that all 75 SPC subheaders mirror the local DA
+record number, with `subindx` and `subtime` equal to the number minus one,
+`subnext` equal to the number and `subscan` equal to 32. The original DA series
+can repeat or skip local record numbers, so physical order, number and sample
+ID are retained. The final and maximum DA numbers both equal 7 in this pair.
+The data do not distinguish which one the exporter used.
+
 | Private Beer Analyzer file | Records | Values |
 |---|---:|---:|
 | `0LC1B44.DA` | 75 | 78750 |

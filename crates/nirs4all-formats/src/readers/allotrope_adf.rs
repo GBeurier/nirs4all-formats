@@ -63,8 +63,9 @@ impl Reader for AllotropeAdfReader {
         name: &Path,
         bytes: &[u8],
         sidecars: &Arc<dyn SidecarResolver>,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
+        options.require_default(self.name())?;
         let source = SourceFile::from_bytes(name, bytes, "primary");
         let file = open_hdf5(bytes.to_vec(), sidecars.clone(), "ADF HDF5 open error")?;
         read_adf_records(&file, source, self.name())

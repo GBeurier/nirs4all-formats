@@ -126,8 +126,9 @@ def require_spc():
     return _import_or_skip("spc_spectra")
 
 
-def require_jcamp():
-    return _import_or_skip("jcamp")
+def require_jcamp_readfile():
+    jcamp = _import_or_skip("jcamp")
+    return getattr(jcamp, "jcamp_readfile", None) or jcamp.readfile
 
 
 def require_allotropy():

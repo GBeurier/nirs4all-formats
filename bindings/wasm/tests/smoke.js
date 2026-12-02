@@ -22,6 +22,22 @@ function readSample(relative) {
 console.log('version:', wasm.version());
 console.log('features:', wasm.features());
 
+// A windowed ENVI read uses the same options and C-order cube as native Rust.
+{
+  const stem = 'cubescope-mini-cube';
+  const image = readSample(`samples/envi_sli/${stem}.img`);
+  const sidecars = { [`${stem}.hdr`]: readSample(`samples/envi_sli/${stem}.hdr`) };
+  const roi = { rows: [2, 3], cols: [4, 6] };
+  const pixels = wasm.openWithSidecars(`${stem}.img`, image, sidecars, roi);
+  const [cube] = wasm.openWithSidecars(`${stem}.img`, image, sidecars, { ...roi, single_record: true });
+  assert.equal(pixels.length, 2);
+  assert.deepEqual(cube.signals.spectrum.shape, [1, 2, 32]);
+  assert.deepEqual(cube.signals.spectrum.values, pixels.flatMap(pixel => pixel.signals.spectrum.values));
+  const mat = readSample('samples/matlab/synthetic_nirs_v5.mat');
+  assert.throws(() => wasm.openBytes('data.mat', mat, roi), { code: 'unsupported_options' });
+  assert.throws(() => wasm.openBytes('data.mat', mat, { row: [0, 1] }), { code: 'invalid_argument' });
+}
+
 // Compiled reader catalog - emitted by the Rust registry, not duplicated in JS.
 {
   const catalog = wasm.readerCatalog();
@@ -186,6 +202,16 @@ console.log('features:', wasm.features());
   assert.equal(output.conversions.length, 1);
   const text = new TextDecoder().decode(output.files[0].bytes);
   assert.match(text, /##\$CONVERSION 1 METHOD=preprocessing\.signal_conversion\.to_absorbance/);
+}
+
+// Caller-supplied records follow the same contract for planning and writing.
+{
+  const records = wasm.openBytes('TESTSPEC.DX', readSample('samples/jcamp_dx/TESTSPEC.DX'));
+  const signal = Object.values(records[0].signals)[0];
+  signal.shape = [1];
+  const error = { code: 'invalid_data', message: /record 1: signal.*shape product/ };
+  assert.throws(() => wasm.planConversion(records, 'records-json', {}), error);
+  assert.throws(() => wasm.writeRecords(records, 'records-json', {}), error);
 }
 
 console.log('OK: WASM smoke tests passed (probe + open_bytes + export + plans)');

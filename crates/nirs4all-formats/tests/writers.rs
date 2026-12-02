@@ -239,6 +239,47 @@ fn json_records_read_back() {
     }
 }
 
+#[test]
+fn json_round_trips_nd_coordinates_and_reports_non_finite_loss() {
+    let mut record = nir("cube");
+    let signal = record.signals.get_mut("signal").unwrap();
+    signal.shape = vec![2, 4];
+    signal.dims = vec!["row".to_string(), "x".to_string()];
+    signal.coords.insert(
+        "row".to_string(),
+        SpectralAxis::new(vec![5.0, 6.0], "index", AxisKind::Index).unwrap(),
+    );
+    signal.values = vec![
+        1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+    ];
+
+    let output =
+        write_records(&[record.clone()], "records-json", &WriteOptions::default()).unwrap();
+    assert!(loss(&output, "nonfinite_as_null").is_some());
+    let json: serde_json::Value = serde_json::from_slice(&output.files[0].bytes).unwrap();
+    assert_eq!(
+        json[0]["signals"]["signal"]["values"],
+        json!([1.0, null, null, null, 5.0, 6.0, 7.0, 8.0])
+    );
+    let back: Vec<SpectralRecord> = serde_json::from_slice(&output.files[0].bytes).unwrap();
+    SpectralRecord::validate_all(&back).unwrap();
+    let expected = &record.signals["signal"];
+    let actual = &back[0].signals["signal"];
+    assert_eq!(actual.shape, expected.shape);
+    assert_eq!(actual.dims, expected.dims);
+    assert_eq!(actual.coords, expected.coords);
+    assert_eq!(actual.axis, expected.axis);
+    assert!(actual.values[1..4].iter().all(|value| value.is_nan()));
+    assert_eq!(actual.values[4..], expected.values[4..]);
+}
+
 fn record(id: &str, axis: &[f64], unit: &str, values: &[f64], kind: SignalType) -> SpectralRecord {
     let axis_kind = if unit == "cm-1" {
         AxisKind::Wavenumber
@@ -266,7 +307,7 @@ fn record(id: &str, axis: &[f64], unit: &str, values: &[f64], kind: SignalType) 
             reader_version: "0".to_string(),
             sources: vec![SourceFile::from_bytes("a.dat", b"", "primary")],
             parsed_at_utc: None,
-            record_schema_version: "1".to_string(),
+            record_schema_version: nirs4all_formats_core::RECORD_SCHEMA_VERSION.to_string(),
             warnings: Vec::new(),
         },
         quality_flags: Vec::new(),

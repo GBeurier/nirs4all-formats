@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nirs4all_formats_core::{
     AxisKind, Confidence, Error, FormatProbe, Provenance, Result, SidecarResolver, SignalType,
-    SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
+    SourceFile, SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
 };
 use serde_json::json;
 
@@ -122,18 +123,9 @@ impl Reader for EnviSliReader {
             return sniff_header(self.name(), &text);
         }
         if matches!(ext.as_str(), "sli" | "img" | "dat") {
-            // Try filesystem first (path mode with sidecar inspection).
-            let header_path = path.with_extension("hdr");
-            if let Ok(text) = std::fs::read_to_string(&header_path) {
-                return sniff_header(self.name(), &text);
-            }
-            // Fall back to the sidecar resolver for in-memory bytes.
-            if let Some(rel) = header_rel_for(path) {
-                if let Ok(bytes) = sidecars.read(&rel) {
-                    let text = String::from_utf8_lossy(&bytes);
-                    return sniff_header(self.name(), &text);
-                }
-            }
+            let rel = header_rel_for(path)?;
+            let bytes = sidecars.read(&rel).ok()?;
+            return sniff_header(self.name(), &String::from_utf8_lossy(&bytes));
         }
         None
     }
@@ -224,9 +216,9 @@ fn read_inner(
         );
     }
     if options.has_reader_options() {
-        return Err(Error::InvalidRecord(
-            "ENVI Spectral Library does not support cube read options".to_string(),
-        ));
+        return Err(Error::UnsupportedOptions {
+            reader: "ENVI Spectral Library".to_string(),
+        });
     }
     if !file_type.eq_ignore_ascii_case("ENVI Spectral Library") {
         return Err(Error::InvalidRecord(format!(
@@ -251,7 +243,7 @@ fn read_inner(
 
     let data_type = parse_usize(&header, "data type")?;
     let byte_order = parse_usize(&header, "byte order")?;
-    let header_offset = parse_optional_usize(&header, "header offset").unwrap_or(0);
+    let header_offset = parse_header_offset(&header)?;
     let (data_bytes, data_display_path) = load_data_payload(
         name,
         primary_bytes,
@@ -362,15 +354,15 @@ fn paired_rel_paths(name: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     }
 }
 
-fn load_data_payload(
+fn load_data_payload<'a>(
     primary_name: &Path,
-    primary_bytes: &[u8],
+    primary_bytes: &'a [u8],
     header_is_primary: bool,
     data_hint_rel: Option<PathBuf>,
     sidecars: &Arc<dyn SidecarResolver>,
     header: &BTreeMap<String, String>,
     fallback_extensions: &[&str],
-) -> Result<(Vec<u8>, PathBuf)> {
+) -> Result<(Cow<'a, [u8]>, PathBuf)> {
     let base = primary_name
         .parent()
         .map(Path::to_path_buf)
@@ -384,7 +376,7 @@ fn load_data_payload(
     if !header_is_primary {
         if let Some(hint) = &data_hint_rel {
             if hint == &primary_rel {
-                return Ok((primary_bytes.to_vec(), base.join(hint)));
+                return Ok((Cow::Borrowed(primary_bytes), base.join(hint)));
             }
         }
     }
@@ -393,7 +385,7 @@ fn load_data_payload(
     if let Some(hint) = data_hint_rel {
         let display = base.join(&hint);
         let bytes = sidecars.read(&hint)?;
-        return Ok((bytes, display));
+        return Ok((Cow::Owned(bytes), display));
     }
 
     // Header may name a data file explicitly.
@@ -405,7 +397,7 @@ fn load_data_payload(
             base.join(&rel)
         };
         let bytes = sidecars.read(&rel)?;
-        return Ok((bytes, display));
+        return Ok((Cow::Owned(bytes), display));
     }
 
     // Fallback: try common companion extensions next to the header.
@@ -415,13 +407,16 @@ fn load_data_payload(
         if sidecars.contains(&candidate) {
             let display = base.join(&candidate);
             let bytes = sidecars.read(&candidate)?;
-            return Ok((bytes, display));
+            return Ok((Cow::Owned(bytes), display));
         }
     }
-    Err(Error::InvalidRecord(format!(
-        "missing ENVI binary next to {}",
-        base.join(&primary_rel).display()
-    )))
+    Err(Error::UnsupportedSidecar {
+        path: base.join(&primary_rel),
+        reason: format!(
+            "missing ENVI binary (expected one of: {})",
+            fallback_extensions.join(", ")
+        ),
+    })
 }
 
 fn parse_envi_header(text: &str) -> BTreeMap<String, String> {
@@ -490,213 +485,66 @@ fn parse_usize(header: &BTreeMap<String, String>, key: &str) -> Result<usize> {
         .map_err(|_| Error::InvalidRecord(format!("invalid ENVI {key}: {value}")))
 }
 
-fn parse_optional_usize(header: &BTreeMap<String, String>, key: &str) -> Option<usize> {
-    header_value(header, key)?.trim().parse::<usize>().ok()
+fn parse_header_offset(header: &BTreeMap<String, String>) -> Result<usize> {
+    match header_value(header, "header offset") {
+        Some(_) => parse_usize(header, "header offset"),
+        None => Ok(0),
+    }
 }
 
 // `resolve_data_path` was replaced by [`load_data_payload`] so the
 // resolver can serve sidecars from disk or memory uniformly.
 
-fn decode_numeric_payload(payload: &[u8], data_type: usize, byte_order: usize) -> Result<Vec<f64>> {
-    let width = match data_type {
-        1 => 1,
-        2 => 2,
-        3 => 4,
-        4 => 4,
-        5 => 8,
-        12 => 2,
-        13 => 4,
-        14 | 15 => 8,
+type EnviDecode = fn(&[u8]) -> f64;
+
+fn numeric_decoder(data_type: usize, byte_order: usize) -> Result<(usize, EnviDecode)> {
+    macro_rules! decoder {
+        ($type:ty) => {{
+            let decode: EnviDecode = match byte_order {
+                0 => |bytes| <$type>::from_le_bytes(bytes.try_into().expect("chunk width")) as f64,
+                _ => |bytes| <$type>::from_be_bytes(bytes.try_into().expect("chunk width")) as f64,
+            };
+            (std::mem::size_of::<$type>(), decode)
+        }};
+    }
+    let decoder: (usize, EnviDecode) = match data_type {
+        1 => (1, |bytes| bytes[0] as f64),
+        2 => decoder!(i16),
+        3 => decoder!(i32),
+        4 => decoder!(f32),
+        5 => decoder!(f64),
+        12 => decoder!(u16),
+        13 => decoder!(u32),
+        14 => decoder!(i64),
+        15 => decoder!(u64),
         _ => {
             return Err(Error::InvalidRecord(format!(
                 "ENVI data type {data_type} is not supported yet"
             )))
         }
     };
+    if byte_order > 1 {
+        return Err(Error::InvalidRecord(format!(
+            "invalid ENVI byte order: {byte_order}"
+        )));
+    }
+    Ok(decoder)
+}
+
+fn numeric_payload_len(payload: &[u8], width: usize) -> Result<usize> {
     if !payload.len().is_multiple_of(width) {
         return Err(Error::InvalidRecord(format!(
             "ENVI payload length {} is not aligned to {width}-byte values",
             payload.len()
         )));
     }
-    let big_endian = match byte_order {
-        0 => false,
-        1 => true,
-        _ => {
-            return Err(Error::InvalidRecord(format!(
-                "invalid ENVI byte order: {byte_order}"
-            )))
-        }
-    };
+    Ok(payload.len() / width)
+}
 
-    let mut values = Vec::with_capacity(payload.len() / width);
-    match (data_type, big_endian) {
-        (1, _) => {
-            values.extend(payload.iter().map(|value| *value as f64));
-        }
-        (2, false) => {
-            for chunk in payload
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i16::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (2, true) => {
-            for chunk in payload
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i16::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (3, false) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i32::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (3, true) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i32::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (4, false) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(f32::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (4, true) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(f32::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (5, false) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(f64::from_le_bytes(chunk.try_into().expect("chunk width")));
-            }
-        }
-        (5, true) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(f64::from_be_bytes(chunk.try_into().expect("chunk width")));
-            }
-        }
-        (12, false) => {
-            for chunk in payload
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u16::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (12, true) => {
-            for chunk in payload
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u16::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (13, false) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u32::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (13, true) => {
-            for chunk in payload
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u32::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (14, false) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i64::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (14, true) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(i64::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (15, false) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u64::from_le_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        (15, true) => {
-            for chunk in payload
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|chunk| chunk.as_slice())
-            {
-                values.push(u64::from_be_bytes(chunk.try_into().expect("chunk width")) as f64);
-            }
-        }
-        _ => unreachable!("data type checked above"),
-    }
-    Ok(values)
+fn decode_numeric_payload(payload: &[u8], data_type: usize, byte_order: usize) -> Result<Vec<f64>> {
+    let (width, decode) = numeric_decoder(data_type, byte_order)?;
+    numeric_payload_len(payload, width)?;
+    Ok(payload.chunks_exact(width).map(decode).collect())
 }
 
 fn axis_from_header(
@@ -782,7 +630,7 @@ fn read_standard_cube(
 
     let data_type = parse_usize(header, "data type")?;
     let byte_order = parse_usize(header, "byte order")?;
-    let header_offset = parse_optional_usize(header, "header offset").unwrap_or(0);
+    let header_offset = parse_header_offset(header)?;
     let (data_bytes, data_display_path) = load_data_payload(
         primary_name,
         primary_bytes,
@@ -804,45 +652,103 @@ fn read_standard_cube(
         .checked_mul(lines)
         .and_then(|value| value.checked_mul(bands))
         .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))?;
-    let values = decode_numeric_payload(&data_bytes[header_offset..], data_type, byte_order)?;
-    if values.len() < expected_values {
+    let payload = &data_bytes[header_offset..];
+    let (width, decode) = numeric_decoder(data_type, byte_order)?;
+    let available_values = numeric_payload_len(payload, width)?;
+    if available_values < expected_values {
         return Err(Error::InvalidRecord(format!(
-            "ENVI Standard payload has {} values; expected {expected_values}",
-            values.len()
+            "ENVI Standard payload has {available_values} values; expected {expected_values}"
         )));
     }
 
     let mut warnings = Vec::new();
-    if values.len() > expected_values {
+    if available_values > expected_values {
         warnings.push(format!(
             "envi_standard_payload_trailing_values:{}",
-            values.len() - expected_values
+            available_values - expected_values
         ));
     }
+    let raw_ignore_value = header_value(header, "data ignore value");
+    let ignore_value =
+        raw_ignore_value.and_then(|raw| parse_ignore_value(raw, data_type, byte_order));
+    let value_at = |row, col, band| {
+        let index = cube_value_index(&interleave, samples, lines, bands, row, col, band) * width;
+        let bytes = &payload[index..index + width];
+        let value = decode(bytes);
+        let ignored = ignore_value
+            .as_ref()
+            .is_some_and(|(_, sentinel)| match sentinel {
+                IgnoreValue::Decoded(sentinel) => value == *sentinel,
+                IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..width],
+            });
+        if value.is_finite() && !ignored {
+            value
+        } else {
+            f64::NAN
+        }
+    };
     let (axis_values, axis_unit, axis_kind) = axis_from_header(header, bands, &mut warnings)?;
     let map_info = parse_map_info(header);
+    if let Some(rotated) = map_info
+        .as_ref()
+        .filter(|info| info.has_unsupported_rotation)
+    {
+        let warning = if rotated.rotation.is_some() {
+            "envi_standard_unsupported_map_rotation"
+        } else {
+            "envi_standard_invalid_map_rotation"
+        };
+        warnings.push(warning.to_string());
+    }
+    let raw_bad_band_list = header_value(header, "bbl");
+    let bad_band_list = raw_bad_band_list.and_then(|value| {
+        let flags = value
+            .split(',')
+            .map(parse_band_flag)
+            .collect::<Option<Vec<u8>>>()?;
+        (flags.len() == bands).then_some(flags)
+    });
+    if raw_bad_band_list.is_some() && bad_band_list.is_none() {
+        warnings.push("envi_standard_invalid_bad_band_list".to_string());
+    }
+    if raw_ignore_value.is_some() && ignore_value.is_none() {
+        warnings.push("envi_standard_invalid_data_ignore_value".to_string());
+    }
+    let mut envi = json!({
+        "description": header_value(header, "description"),
+        "file_type": header_value(header, "file type"),
+        "samples": samples,
+        "lines": lines,
+        "bands": bands,
+        "interleave": header_value(header, "interleave"),
+        "data_type": data_type,
+        "byte_order": byte_order,
+        "wavelength_units": header_value(header, "wavelength units"),
+        "sensor_type": header_value(header, "sensor type"),
+        "map_info": header_value(header, "map info"),
+        "map_info_parsed": map_info.as_ref().map(EnviMapInfo::as_json),
+        "coordinate_system_string": header_value(header, "coordinate system string"),
+    });
+    if let Some(value) = raw_ignore_value {
+        envi["data_ignore_value_raw"] = json!(value);
+        envi["data_ignore_value"] = json!(ignore_value.as_ref().map(|(value, _)| value));
+    }
+    if let Some(raw) = raw_bad_band_list {
+        envi["bbl_raw"] = json!(raw);
+        envi["bbl"] = json!(bad_band_list);
+    }
 
     if options.single_record_cube {
         let (row_range, col_range) = cube_region(options, lines, samples, "ENVI Standard cube")?;
         let n_rows = row_range.len();
         let n_cols = col_range.len();
+        let voxels = row_range.clone().flat_map(|row| {
+            col_range
+                .clone()
+                .flat_map(move |col| (0..bands).map(move |band| value_at(row, col, band)))
+        });
         let mut cube = Vec::with_capacity(n_rows * n_cols * bands);
-        for row in row_range.clone() {
-            for col in col_range.clone() {
-                for band in 0..bands {
-                    let index = cube_value_index(
-                        interleave.as_str(),
-                        samples,
-                        lines,
-                        bands,
-                        row,
-                        col,
-                        band,
-                    );
-                    cube.push(values[index]);
-                }
-            }
-        }
+        cube.extend(voxels);
         let axis = SpectralAxis::new(axis_values.clone(), axis_unit.clone(), axis_kind.clone())?;
         let row_coord = SpectralAxis::new(
             row_range.clone().map(|r| r as f64).collect(),
@@ -876,17 +782,9 @@ fn read_standard_cube(
         metadata.insert("bands".to_string(), json!(bands));
         metadata.insert("interleave".to_string(), json!(interleave));
         metadata.insert("spatial_unit".to_string(), json!("pixel"));
+        metadata.insert("envi".to_string(), envi);
         if let Some(map_info) = map_info.as_ref() {
-            // Map-level georeferencing (the per-pixel spatial_x/y of the
-            // per-pixel layout is recoverable from the row/col coords plus
-            // these reference + pixel-size fields).
-            metadata.insert("map_projection".to_string(), json!(map_info.projection));
-            metadata.insert("map_ref_pixel_x".to_string(), json!(map_info.ref_pixel_x));
-            metadata.insert("map_ref_pixel_y".to_string(), json!(map_info.ref_pixel_y));
-            metadata.insert("map_ref_x".to_string(), json!(map_info.ref_map_x));
-            metadata.insert("map_ref_y".to_string(), json!(map_info.ref_map_y));
-            metadata.insert("map_pixel_size_x".to_string(), json!(map_info.pixel_size_x));
-            metadata.insert("map_pixel_size_y".to_string(), json!(map_info.pixel_size_y));
+            map_info.insert_metadata(&mut metadata);
         }
         let record = SpectralRecord {
             signals,
@@ -899,12 +797,12 @@ fn read_standard_cube(
                 reader_version: env!("CARGO_PKG_VERSION").to_string(),
                 sources: vec![header_source, data_source],
                 parsed_at_utc: None,
-                record_schema_version: "0.2.0".to_string(),
+                record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
                 warnings,
             },
             quality_flags: Vec::new(),
         };
-        record.validate()?;
+        record.validate_envelope()?;
         return Ok(vec![record]);
     }
 
@@ -912,13 +810,7 @@ fn read_standard_cube(
 
     let mut records = Vec::with_capacity(pixels.len());
     for (row, col) in pixels {
-        let spectrum = (0..bands)
-            .map(|band| {
-                let index =
-                    cube_value_index(interleave.as_str(), samples, lines, bands, row, col, band);
-                values[index]
-            })
-            .collect::<Vec<_>>();
+        let spectrum = (0..bands).map(|band| value_at(row, col, band)).collect();
         records.push(make_cube_record(
             reader,
             header_source.clone(),
@@ -926,10 +818,7 @@ fn read_standard_cube(
             row * samples + col,
             row,
             col,
-            samples,
-            lines,
-            bands,
-            header,
+            &envi,
             map_info.as_ref(),
             &axis_values,
             &axis_unit,
@@ -967,10 +856,7 @@ fn make_cube_record(
     record_index: usize,
     row: usize,
     col: usize,
-    samples: usize,
-    lines: usize,
-    bands: usize,
-    header: &BTreeMap<String, String>,
+    envi: &serde_json::Value,
     map_info: Option<&EnviMapInfo>,
     axis_values: &[f64],
     axis_unit: &str,
@@ -997,47 +883,17 @@ fn make_cube_record(
     metadata.insert("pixel_x".to_string(), json!(col));
     metadata.insert("pixel_y".to_string(), json!(row));
     if let Some(map_info) = map_info {
-        let (spatial_x, spatial_y) = map_info.coordinates(col, row);
-        metadata.insert("spatial_x".to_string(), json!(spatial_x));
-        metadata.insert("spatial_y".to_string(), json!(spatial_y));
-        metadata.insert("spatial_unit".to_string(), json!(map_info.unit));
-        metadata.insert("map_axis_order".to_string(), json!("row_slowest_x_fastest"));
-        metadata.insert("map_projection".to_string(), json!(map_info.projection));
-        metadata.insert("map_ref_pixel_x".to_string(), json!(map_info.ref_pixel_x));
-        metadata.insert("map_ref_pixel_y".to_string(), json!(map_info.ref_pixel_y));
-        metadata.insert("map_ref_x".to_string(), json!(map_info.ref_map_x));
-        metadata.insert("map_ref_y".to_string(), json!(map_info.ref_map_y));
-        metadata.insert("map_pixel_size_x".to_string(), json!(map_info.pixel_size_x));
-        metadata.insert("map_pixel_size_y".to_string(), json!(map_info.pixel_size_y));
-        if let Some(zone) = map_info.zone.as_deref() {
-            metadata.insert("map_zone".to_string(), json!(zone));
-        }
-        if let Some(hemisphere) = map_info.hemisphere.as_deref() {
-            metadata.insert("map_hemisphere".to_string(), json!(hemisphere));
-        }
-        if let Some(datum) = map_info.datum.as_deref() {
-            metadata.insert("map_datum".to_string(), json!(datum));
+        map_info.insert_metadata(&mut metadata);
+        if let Some((spatial_x, spatial_y)) = map_info.coordinates(col, row) {
+            metadata.insert("spatial_x".to_string(), json!(spatial_x));
+            metadata.insert("spatial_y".to_string(), json!(spatial_y));
+            metadata.insert("spatial_unit".to_string(), json!(map_info.unit));
+            metadata.insert("map_axis_order".to_string(), json!("row_slowest_x_fastest"));
         }
     }
-    metadata.insert(
-        "envi".to_string(),
-        json!({
-            "record_index": record_index,
-            "description": header_value(header, "description"),
-            "file_type": header_value(header, "file type"),
-            "samples": samples,
-            "lines": lines,
-            "bands": bands,
-            "interleave": header_value(header, "interleave"),
-            "data_type": header_value(header, "data type").and_then(|value| value.parse::<usize>().ok()),
-            "byte_order": header_value(header, "byte order").and_then(|value| value.parse::<usize>().ok()),
-            "wavelength_units": header_value(header, "wavelength units"),
-            "sensor_type": header_value(header, "sensor type"),
-            "map_info": header_value(header, "map info"),
-            "map_info_parsed": map_info.map(EnviMapInfo::as_json),
-            "coordinate_system_string": header_value(header, "coordinate system string"),
-        }),
-    );
+    let mut envi = envi.clone();
+    envi["record_index"] = json!(record_index);
+    metadata.insert("envi".to_string(), envi);
 
     let record = SpectralRecord {
         signals,
@@ -1050,13 +906,107 @@ fn make_cube_record(
             reader_version: env!("CARGO_PKG_VERSION").to_string(),
             sources: vec![header_source, data_source],
             parsed_at_utc: None,
-            record_schema_version: "0.2.0".to_string(),
+            record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
             warnings,
         },
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
+}
+
+enum IgnoreValue {
+    Decoded(f64),
+    Encoded([u8; 8]),
+}
+
+fn parse_ignore_value(
+    raw: &str,
+    data_type: usize,
+    byte_order: usize,
+) -> Option<(serde_json::Value, IgnoreValue)> {
+    macro_rules! integer_sentinel {
+        ($type:ty) => {{
+            let value = <$type>::try_from(parse_exact_integer(raw)?).ok()?;
+            let bytes = if byte_order == 0 {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
+            let mut sentinel = [0; 8];
+            sentinel[..bytes.len()].copy_from_slice(&bytes);
+            (json!(value), IgnoreValue::Encoded(sentinel))
+        }};
+    }
+
+    Some(match data_type {
+        1 => integer_sentinel!(u8),
+        2 => integer_sentinel!(i16),
+        3 => integer_sentinel!(i32),
+        12 => integer_sentinel!(u16),
+        13 => integer_sentinel!(u32),
+        // Adjacent source integers may decode to the same f64 above 2^53.
+        14 => integer_sentinel!(i64),
+        15 => integer_sentinel!(u64),
+        4 => {
+            let value = f64::from(raw.parse::<f32>().ok()?);
+            (json!(value), IgnoreValue::Decoded(value))
+        }
+        5 => {
+            let value = raw.parse::<f64>().ok()?;
+            (json!(value), IgnoreValue::Decoded(value))
+        }
+        _ => return None,
+    })
+}
+
+fn parse_band_flag(raw: &str) -> Option<u8> {
+    match parse_exact_integer(raw)? {
+        0 => Some(0),
+        1 => Some(1),
+        _ => None,
+    }
+}
+
+/// Parse decimal and scientific spellings of integer header fields exactly.
+fn parse_exact_integer(raw: &str) -> Option<i128> {
+    let raw = raw.trim();
+    if let Ok(value) = raw.parse() {
+        return Some(value);
+    }
+    let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+        None => (raw, 0),
+    };
+    let unsigned = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digit_count = whole.len() + fraction.len();
+    if digit_count == 0 {
+        return None;
+    }
+    // Move the decimal point without scaling or rounding any fractional digit.
+    let point = i64::try_from(whole.len())
+        .ok()?
+        .checked_add(i64::from(exponent))?;
+    let integer_digits = usize::try_from(point.max(0)).ok()?;
+    let mut magnitude = 0_i128;
+    for (index, digit) in whole.bytes().chain(fraction.bytes()).enumerate() {
+        let digit = i128::from(char::from(digit).to_digit(10)?);
+        if index < integer_digits {
+            magnitude = magnitude.checked_mul(10)?.checked_add(digit)?;
+        } else if digit != 0 {
+            return None;
+        }
+    }
+    if magnitude != 0 && integer_digits > digit_count {
+        let zeros = u32::try_from(integer_digits - digit_count).ok()?;
+        magnitude = magnitude.checked_mul(10_i128.checked_pow(zeros)?)?;
+    }
+    Some(if mantissa.starts_with('-') {
+        -magnitude
+    } else {
+        magnitude
+    })
 }
 
 #[derive(Debug)]
@@ -1073,13 +1023,41 @@ struct EnviMapInfo {
     datum: Option<String>,
     unit: String,
     raw_unit: Option<String>,
+    rotation: Option<f64>,
+    has_unsupported_rotation: bool,
 }
 
 impl EnviMapInfo {
-    fn coordinates(&self, col: usize, row: usize) -> (f64, f64) {
+    fn coordinates(&self, col: usize, row: usize) -> Option<(f64, f64)> {
+        if self.has_unsupported_rotation {
+            return None;
+        }
         let spatial_x = self.ref_map_x + (col as f64 + 1.0 - self.ref_pixel_x) * self.pixel_size_x;
         let spatial_y = self.ref_map_y - (row as f64 + 1.0 - self.ref_pixel_y) * self.pixel_size_y;
-        (spatial_x, spatial_y)
+        (spatial_x.is_finite() && spatial_y.is_finite()).then_some((spatial_x, spatial_y))
+    }
+
+    fn insert_metadata(&self, metadata: &mut BTreeMap<String, serde_json::Value>) {
+        metadata.insert("map_projection".to_string(), json!(self.projection));
+        metadata.insert("map_ref_pixel_x".to_string(), json!(self.ref_pixel_x));
+        metadata.insert("map_ref_pixel_y".to_string(), json!(self.ref_pixel_y));
+        metadata.insert("map_ref_x".to_string(), json!(self.ref_map_x));
+        metadata.insert("map_ref_y".to_string(), json!(self.ref_map_y));
+        metadata.insert("map_pixel_size_x".to_string(), json!(self.pixel_size_x));
+        metadata.insert("map_pixel_size_y".to_string(), json!(self.pixel_size_y));
+        metadata.insert("map_unit".to_string(), json!(self.unit));
+        if let Some(rotation) = self.rotation {
+            metadata.insert("map_rotation_degrees".to_string(), json!(rotation));
+        }
+        for (key, value) in [
+            ("map_zone", &self.zone),
+            ("map_hemisphere", &self.hemisphere),
+            ("map_datum", &self.datum),
+        ] {
+            if let Some(value) = value {
+                metadata.insert(key.to_string(), json!(value));
+            }
+        }
     }
 
     fn as_json(&self) -> serde_json::Value {
@@ -1096,6 +1074,7 @@ impl EnviMapInfo {
             "datum": &self.datum,
             "unit": &self.unit,
             "raw_unit": &self.raw_unit,
+            "rotation_degrees": self.rotation,
         })
     }
 }
@@ -1105,29 +1084,50 @@ fn parse_map_info(header: &BTreeMap<String, String>) -> Option<EnviMapInfo> {
     if values.len() < 7 {
         return None;
     }
-    let raw_unit = values.iter().find_map(|value| {
-        let (key, raw) = value.split_once('=')?;
-        normalize_key(key)
-            .eq("units")
-            .then(|| raw.trim().to_string())
-    });
+    let option = |name| {
+        values.iter().find_map(|value| {
+            let (key, raw) = value.split_once('=')?;
+            normalize_key(key).eq(name).then(|| raw.trim())
+        })
+    };
+    let raw_unit = option("units").map(str::to_string);
+    let raw_rotation = option("rotation");
+    let rotation = raw_rotation
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite());
     let unit = raw_unit
         .as_deref()
         .map(normalize_spatial_unit)
         .unwrap_or_else(|| "unknown".to_string());
+    let projection = values.first()?.to_string();
+    let positional = |index| {
+        values
+            .get(index)
+            .filter(|value: &&String| !value.contains('='))
+            .cloned()
+    };
+    let (zone, hemisphere, datum) = if projection.eq_ignore_ascii_case("UTM") {
+        (positional(7), positional(8), positional(9))
+    } else if projection.eq_ignore_ascii_case("Geographic Lat/Lon") {
+        (None, None, positional(7))
+    } else {
+        (None, None, None)
+    };
     Some(EnviMapInfo {
-        projection: values.first()?.to_string(),
+        projection,
         ref_pixel_x: values.get(1)?.parse::<f64>().ok()?,
         ref_pixel_y: values.get(2)?.parse::<f64>().ok()?,
         ref_map_x: values.get(3)?.parse::<f64>().ok()?,
         ref_map_y: values.get(4)?.parse::<f64>().ok()?,
         pixel_size_x: values.get(5)?.parse::<f64>().ok()?,
         pixel_size_y: values.get(6)?.parse::<f64>().ok()?,
-        zone: values.get(7).filter(|value| !value.contains('=')).cloned(),
-        hemisphere: values.get(8).filter(|value| !value.contains('=')).cloned(),
-        datum: values.get(9).filter(|value| !value.contains('=')).cloned(),
+        zone,
+        hemisphere,
+        datum,
         unit,
         raw_unit,
+        rotation,
+        has_unsupported_rotation: raw_rotation.is_some() && rotation != Some(0.0),
     })
 }
 
@@ -1197,11 +1197,11 @@ fn make_record(
             reader_version: env!("CARGO_PKG_VERSION").to_string(),
             sources: vec![header_source, data_source],
             parsed_at_utc: None,
-            record_schema_version: "0.2.0".to_string(),
+            record_schema_version: RECORD_SCHEMA_VERSION.to_string(),
             warnings,
         },
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }

@@ -19,6 +19,10 @@ public enum FormatsStatus
     UnknownTarget = 6,
     /// <summary>The records or options cannot be represented in the target.</summary>
     ExportRefused = 7,
+    /// <summary>The reader cannot apply the requested options.</summary>
+    UnsupportedOptions = 8,
+    /// <summary>The format is ambiguous.</summary>
+    AmbiguousFormat = 9,
     /// <summary>An internal error of the native library.</summary>
     Internal = 99,
 }

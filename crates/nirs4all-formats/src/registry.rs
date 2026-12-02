@@ -1,37 +1,15 @@
+use std::cmp::Ordering;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 use nirs4all_formats_core::{
     Confidence, Error, FormatProbe, Result, SidecarResolver, SpectralRecord,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[cfg(not(feature = "fmt-hdf5"))]
-use crate::readers::ExcludedFgiXmlReader;
-#[cfg(not(feature = "fmt-hdf5"))]
-use crate::readers::ExcludedHdf5NetcdfReader;
-#[cfg(not(feature = "fmt-matlab"))]
-use crate::readers::ExcludedMatlabReader;
-#[cfg(not(feature = "fmt-parquet"))]
-use crate::readers::ExcludedParquetReader;
-#[cfg(feature = "fmt-matlab")]
-use crate::readers::MatlabReader;
-#[cfg(feature = "fmt-openspecy")]
-use crate::readers::OpenSpecyReader;
-#[cfg(feature = "fmt-parquet")]
-use crate::readers::ParquetReader;
-#[cfg(feature = "fmt-hdf5")]
-use crate::readers::{AllotropeAdfReader, FgiXmlReader, Hdf5Reader, NetcdfReader};
-use crate::readers::{
-    AllotropeAsmReader, AnimlReader, AsdReader, AvantesAsciiReader, AvantesBinaryReader,
-    BrukerDptReader, BrukerOpusReader, BuchiNircalReader, CsvLikeReader, DigitalSurfReader,
-    EnviSliReader, ErdasLanReader, ExcelReader, FossNsasDaReader, FossWinisiReader,
-    GalacticSpcReader, HamamatsuImgReader, HoribaLabSpecReader, JascoJwsReader, JcampReader,
-    MsaReader, MzmlReader, NicoletOmnicReader, NumpyReader, OceanOpticsReader, PerkinElmerReader,
-    PpSystemsReader, RenishawWdfReader, RodReader, ScioCsvReader, SedReader, SiwareApiReader,
-    SpectralMatrixReader, SpectralTableReader, SunPhotometerReader, SvcSigReader,
-    TrivistaTvfReader, UnscramblerReader, UsgsArefReader, ViaviMicroNirReader, WitecWipReader,
-};
+use crate::readers::READERS;
 use crate::sidecars::NoSidecars;
 
 /// Contract implemented by every native reader.
@@ -77,12 +55,7 @@ pub trait Reader: Send + Sync {
         path: &Path,
         options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
-        if options.has_reader_options() {
-            return Err(Error::InvalidRecord(format!(
-                "{} does not support read options",
-                self.name()
-            )));
-        }
+        options.require_default(self.name())?;
         self.read_path(path)
     }
 
@@ -106,12 +79,7 @@ pub trait Reader: Send + Sync {
         bytes: &[u8],
         options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
-        if options.has_reader_options() {
-            return Err(Error::InvalidRecord(format!(
-                "{} does not support read options",
-                self.name()
-            )));
-        }
+        options.require_default(self.name())?;
         self.read_bytes(name, bytes)
     }
 
@@ -121,7 +89,7 @@ pub trait Reader: Send + Sync {
     /// The default implementation ignores the resolver and delegates to
     /// [`Reader::read_bytes_with_options`], which means single-file readers
     /// automatically work with any resolver. Sidecar-bearing readers
-    /// override this method.
+    /// override this method and must either apply or refuse the read options.
     fn read_bytes_with_sidecars(
         &self,
         name: &Path,
@@ -179,7 +147,8 @@ pub struct ReaderCatalogEntry {
 }
 
 /// Optional read controls for formats where loading every record is expensive.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "ReadOptionsJson")]
 pub struct ReadOptions {
     pub cube_selection: Option<CubeSelection>,
     /// Emit an image cube as a single N-dimensional record
@@ -187,6 +156,39 @@ pub struct ReadOptions {
     /// Preserves the spatial grid losslessly. Incompatible with a sparse
     /// [`CubeMask`] (a non-rectangular selection cannot be an N-D array).
     pub single_record_cube: bool,
+}
+
+/// Read options accepted as JSON, mirroring the Python keyword arguments.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ReadOptionsJson {
+    single_record: bool,
+    rows: Option<(usize, Option<usize>)>,
+    cols: Option<(usize, Option<usize>)>,
+    pixels: Option<Vec<(usize, usize)>>,
+}
+
+impl TryFrom<ReadOptionsJson> for ReadOptions {
+    type Error = &'static str;
+
+    fn try_from(parsed: ReadOptionsJson) -> std::result::Result<Self, Self::Error> {
+        let has_window = parsed.rows.is_some() || parsed.cols.is_some();
+        let mut options = match parsed.pixels {
+            Some(_) if has_window => return Err("rows/cols cannot be combined with pixels"),
+            Some(pixels) => ReadOptions::default().with_cube_mask(CubeMask::new(pixels)),
+            None if has_window => {
+                let (row_start, row_end) = parsed.rows.unwrap_or((0, None));
+                let (col_start, col_end) = parsed.cols.unwrap_or((0, None));
+                ReadOptions::default()
+                    .with_cube_window(CubeWindow::new(row_start, row_end, col_start, col_end))
+            }
+            None => ReadOptions::default(),
+        };
+        if parsed.single_record {
+            options = options.single_record();
+        }
+        Ok(options)
+    }
 }
 
 impl ReadOptions {
@@ -205,6 +207,15 @@ impl ReadOptions {
     pub fn single_record(mut self) -> Self {
         self.single_record_cube = true;
         self
+    }
+
+    pub(crate) fn require_default(&self, reader_name: &str) -> Result<()> {
+        if self.has_reader_options() {
+            return Err(Error::UnsupportedOptions {
+                reader: reader_name.to_string(),
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn has_reader_options(&self) -> bool {
@@ -354,106 +365,74 @@ fn enumerate_window(
     out
 }
 
-fn readers() -> Vec<Box<dyn Reader>> {
-    let mut readers: Vec<Box<dyn Reader>> = vec![
-        Box::new(RodReader),
-        Box::new(JcampReader),
-        Box::new(BrukerOpusReader),
-        Box::new(NicoletOmnicReader),
-        Box::new(PerkinElmerReader),
-        Box::new(BuchiNircalReader),
-        Box::new(UnscramblerReader),
-        Box::new(FossNsasDaReader),
-        Box::new(FossWinisiReader),
-        Box::new(ViaviMicroNirReader),
-        Box::new(JascoJwsReader),
-        Box::new(HoribaLabSpecReader),
-        Box::new(RenishawWdfReader),
-        Box::new(TrivistaTvfReader),
-        Box::new(DigitalSurfReader),
-        Box::new(ErdasLanReader),
-        Box::new(HamamatsuImgReader),
-        Box::new(WitecWipReader),
-        Box::new(GalacticSpcReader),
-        Box::new(EnviSliReader),
-        Box::new(AsdReader),
-        Box::new(AvantesBinaryReader),
-        Box::new(OceanOpticsReader),
-        Box::new(MsaReader),
-        Box::new(MzmlReader),
-    ];
-    #[cfg(feature = "fmt-hdf5")]
-    {
-        readers.push(Box::new(NetcdfReader));
-        readers.push(Box::new(FgiXmlReader));
-        readers.push(Box::new(AllotropeAdfReader));
-        readers.push(Box::new(Hdf5Reader));
-    }
-    // Graceful-degradation stubs for the `fmt-hdf5` readers when that feature is
-    // trimmed out: recognise the binary container magic (HDF5/netCDF) or the FGI
-    // XML markers and return an actionable error instead of the generic
-    // "unsupported format".
-    #[cfg(not(feature = "fmt-hdf5"))]
-    {
-        readers.push(Box::new(ExcludedFgiXmlReader));
-        readers.push(Box::new(ExcludedHdf5NetcdfReader));
-    }
-    #[cfg(feature = "fmt-matlab")]
-    readers.push(Box::new(MatlabReader));
-    #[cfg(not(feature = "fmt-matlab"))]
-    readers.push(Box::new(ExcludedMatlabReader));
-    #[cfg(feature = "fmt-openspecy")]
-    readers.push(Box::new(OpenSpecyReader));
-    readers.push(Box::new(NumpyReader));
-    #[cfg(feature = "fmt-parquet")]
-    readers.push(Box::new(ParquetReader));
-    #[cfg(not(feature = "fmt-parquet"))]
-    readers.push(Box::new(ExcludedParquetReader));
-    readers.extend([
-        Box::new(AnimlReader) as Box<dyn Reader>,
-        Box::new(SiwareApiReader),
-        Box::new(AllotropeAsmReader),
-        Box::new(PpSystemsReader),
-        Box::new(ExcelReader),
-        Box::new(ScioCsvReader),
-        Box::new(UsgsArefReader),
-        Box::new(SpectralTableReader),
-        Box::new(SpectralMatrixReader),
-        Box::new(SunPhotometerReader),
-        Box::new(CsvLikeReader),
-        Box::new(BrukerDptReader),
-        Box::new(AvantesAsciiReader),
-        Box::new(SedReader),
-        Box::new(SvcSigReader),
-    ]);
-    readers
-}
-
 /// Return the native readers compiled into this build.
 pub fn reader_catalog() -> Vec<ReaderCatalogEntry> {
-    readers()
-        .into_iter()
+    READERS
+        .iter()
         .map(|reader| ReaderCatalogEntry {
             reader: reader.name().to_string(),
         })
         .collect()
 }
 
-/// Probe a file and return every positive candidate ordered by confidence.
-pub fn probe_path(path: impl AsRef<Path>) -> Result<Vec<FormatProbe>> {
-    let path_ref = path.as_ref();
-    let bytes = std::fs::read(path_ref).map_err(|source| Error::Io {
-        path: path_ref.to_path_buf(),
+const PROBE_SIZE: usize = 8192;
+
+fn read_probe_head(path: &Path) -> Result<Vec<u8>> {
+    let io_error = |source| Error::Io {
+        path: path.to_path_buf(),
         source,
-    })?;
-    let head = &bytes[..bytes.len().min(8192)];
-    let mut probes = builtin_probes(head, path_ref);
-    probes.sort_by(|a, b| {
-        b.confidence
-            .cmp(&a.confidence)
-            .then(a.format.cmp(&b.format))
-    });
+    };
+    let mut head = Vec::with_capacity(PROBE_SIZE);
+    File::open(path)
+        .map_err(io_error)?
+        .take(PROBE_SIZE as u64)
+        .read_to_end(&mut head)
+        .map_err(io_error)?;
+    Ok(head)
+}
+
+fn probe_order(a: &FormatProbe, b: &FormatProbe) -> Ordering {
+    b.confidence
+        .cmp(&a.confidence)
+        .then(a.format.cmp(&b.format))
+}
+
+fn select_reader(
+    name: &Path,
+    sniff: impl Fn(&dyn Reader) -> Option<FormatProbe>,
+) -> Result<&'static dyn Reader> {
+    READERS
+        .iter()
+        .copied()
+        .filter_map(|reader| sniff(reader).map(|probe| (probe, reader)))
+        .min_by(|(a, _), (b, _)| probe_order(a, b))
+        .map(|(_, reader)| reader)
+        .ok_or_else(|| Error::UnsupportedFormat {
+            path: name.to_path_buf(),
+        })
+}
+
+/// Probe up to the first 8,192 bytes and return candidates ordered by descending
+/// confidence, then by ascending format name and registry order.
+pub fn probe_path(path: impl AsRef<Path>) -> Result<Vec<FormatProbe>> {
+    let path = path.as_ref();
+    let mut probes = builtin_probes(&read_probe_head(path)?, path);
+    probes.sort_by(probe_order);
     Ok(probes)
+}
+
+/// Probe up to the first 8,192 in-memory bytes, without resolving companions.
+/// The supplied name is used for format hints. Candidates have the same ordering
+/// as in [`probe_path`].
+pub fn probe_bytes(name: impl AsRef<Path>, bytes: &[u8]) -> Vec<FormatProbe> {
+    let name = name.as_ref();
+    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let sidecars: Arc<dyn SidecarResolver> = Arc::new(NoSidecars);
+    let mut probes = collect_probes(name, |reader| {
+        reader.sniff_with_sidecars(head, name, &sidecars)
+    });
+    probes.sort_by(probe_order);
+    probes
 }
 
 /// Open a file through the native registry.
@@ -461,49 +440,32 @@ pub fn open_path(path: impl AsRef<Path>) -> Result<Vec<SpectralRecord>> {
     open_path_with_options(path, &ReadOptions::default())
 }
 
-/// Open a file through the native registry with optional format-specific read controls.
+/// Open a file through the native registry with optional format-specific
+/// read controls. Candidates have the same ordering as in [`probe_path`].
+/// The selected reader's decode result is returned directly.
 pub fn open_path_with_options(
     path: impl AsRef<Path>,
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
-    let path_ref = path.as_ref();
-    let bytes = std::fs::read(path_ref).map_err(|source| Error::Io {
-        path: path_ref.to_path_buf(),
-        source,
-    })?;
-    let head = &bytes[..bytes.len().min(8192)];
-    let mut candidates: Vec<(FormatProbe, Box<dyn Reader>)> = readers()
-        .into_iter()
-        .filter_map(|reader| reader.sniff(head, path_ref).map(|probe| (probe, reader)))
-        .collect();
-    candidates.sort_by(|a, b| {
-        b.0.confidence
-            .cmp(&a.0.confidence)
-            .then(a.0.format.cmp(&b.0.format))
-    });
-    let Some((_, reader)) = candidates.into_iter().next() else {
-        return Err(Error::UnsupportedFormat {
-            path: path_ref.to_path_buf(),
-        });
-    };
-    reader.read_path_with_options(path_ref, options)
+    let path = path.as_ref();
+    let head = read_probe_head(path)?;
+    let reader = select_reader(path, |reader| reader.sniff(&head, path))?;
+    reader.read_path_with_options(path, options)
 }
 
 /// Open an in-memory byte slice through the native registry. `name` is the
 /// input file name, used for sniffing and provenance only.
 ///
-/// Sidecar-bearing formats (ENVI Standard, AVIRIS LAN, FGI HDF5+XML, MATLAB
-/// Indian Pines, NetCDF MFRSR-with-QC) error here with
-/// [`Error::UnsupportedSidecar`]; use [`open_with_sidecars`] to decode them
-/// without a filesystem.
+/// A reader that needs a companion file will return
+/// [`Error::UnsupportedSidecar`] when it tries to resolve it. Use
+/// [`open_with_sidecars`] to supply companions.
 pub fn open_bytes(name: impl AsRef<Path>, bytes: &[u8]) -> Result<Vec<SpectralRecord>> {
     open_bytes_with_options(name, bytes, &ReadOptions::default())
 }
 
 /// Open an in-memory byte slice with read options.
 ///
-/// Sidecar-bearing formats error with [`Error::UnsupportedSidecar`]; use
-/// [`open_with_sidecars_and_options`] if you need them off the filesystem.
+/// Use [`open_with_sidecars_and_options`] to supply companion files.
 pub fn open_bytes_with_options(
     name: impl AsRef<Path>,
     bytes: &[u8],
@@ -523,44 +485,33 @@ pub fn open_with_sidecars(
 }
 
 /// Open an in-memory byte slice using `sidecars` and `options`.
+/// Sniffers may inspect companions. The same candidate ordering as
+/// [`probe_path`] applies, and the selected reader's result is returned
+/// directly.
 pub fn open_with_sidecars_and_options(
     name: impl AsRef<Path>,
     bytes: &[u8],
     sidecars: Arc<dyn SidecarResolver>,
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
-    let name_ref = name.as_ref();
-    let head = &bytes[..bytes.len().min(8192)];
-    let mut candidates: Vec<(FormatProbe, Box<dyn Reader>)> = readers()
-        .into_iter()
-        .filter_map(|reader| {
-            reader
-                .sniff_with_sidecars(head, name_ref, &sidecars)
-                .map(|probe| (probe, reader))
-        })
-        .collect();
-    candidates.sort_by(|a, b| {
-        b.0.confidence
-            .cmp(&a.0.confidence)
-            .then(a.0.format.cmp(&b.0.format))
-    });
-    let Some((_, reader)) = candidates.into_iter().next() else {
-        return Err(Error::UnsupportedFormat {
-            path: name_ref.to_path_buf(),
-        });
-    };
-    reader.read_bytes_with_sidecars(name_ref, bytes, &sidecars, options)
+    let name = name.as_ref();
+    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let reader = select_reader(name, |reader| {
+        reader.sniff_with_sidecars(head, name, &sidecars)
+    })?;
+    reader.read_bytes_with_sidecars(name, bytes, &sidecars, options)
 }
 
 /// Return format-owned sidecar declarations for a named in-memory payload.
 pub fn sidecar_requirements(name: impl AsRef<Path>, bytes: &[u8]) -> Vec<SidecarRequirement> {
     let name_ref = name.as_ref();
-    let head = &bytes[..bytes.len().min(8192)];
-    let registry = readers();
+    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let registry = READERS;
+    let sidecars: Arc<dyn SidecarResolver> = Arc::new(NoSidecars);
     let definite_readers = registry
         .iter()
         .filter_map(|reader| {
-            let probe = reader.sniff(head, name_ref)?;
+            let probe = reader.sniff_with_sidecars(head, name_ref, &sidecars)?;
             (probe.confidence == Confidence::Definite).then_some(reader.name())
         })
         .collect::<Vec<_>>();
@@ -586,12 +537,17 @@ pub fn sidecar_requirements(name: impl AsRef<Path>, bytes: &[u8]) -> Vec<Sidecar
     out
 }
 
-/// Built-in format sniffers backed by the native readers.
+/// Built-in path sniffers backed by the native readers. Companions may be
+/// inspected on disk. Use [`probe_bytes`] for in-memory probing.
 pub fn builtin_probes(head: &[u8], path: &Path) -> Vec<FormatProbe> {
-    let mut out: Vec<FormatProbe> = readers()
-        .iter()
-        .filter_map(|reader| reader.sniff(head, path))
-        .collect();
+    collect_probes(path, |reader| reader.sniff(head, path))
+}
+
+fn collect_probes(
+    path: &Path,
+    sniff: impl Fn(&dyn Reader) -> Option<FormatProbe>,
+) -> Vec<FormatProbe> {
+    let mut out: Vec<FormatProbe> = READERS.iter().copied().filter_map(sniff).collect();
     let ext = path
         .extension()
         .and_then(|value| value.to_str())
@@ -617,6 +573,35 @@ pub fn builtin_probes(head: &[u8], path: &Path) -> Vec<FormatProbe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_probe_reads_only_the_first_8192_bytes() {
+        let file = tempfile::NamedTempFile::new().expect("create probe input");
+        let mut bytes = vec![b' '; PROBE_SIZE];
+        bytes.extend_from_slice(b"##TITLE=Water\n##JCAMP-DX=5.01\n");
+        std::fs::write(file.path(), &bytes).expect("write probe input");
+
+        assert_eq!(read_probe_head(file.path()).unwrap(), bytes[..PROBE_SIZE]);
+        assert!(probe_path(file.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn candidate_order_prefers_confidence_then_format_then_registration() {
+        let path = Path::new("example.bin");
+        let selected = select_reader(path, |reader| {
+            let (format, confidence) = match reader.name() {
+                "nirs4all_formats::readers::rod" => ("format-a", Confidence::Likely),
+                "nirs4all_formats::readers::jcamp" => ("format-c", Confidence::Definite),
+                "nirs4all_formats::readers::bruker_opus"
+                | "nirs4all_formats::readers::nicolet_omnic" => ("format-b", Confidence::Definite),
+                _ => return None,
+            };
+            Some(FormatProbe::new(format, reader.name(), confidence, "test"))
+        })
+        .unwrap();
+
+        assert_eq!(selected.name(), "nirs4all_formats::readers::bruker_opus");
+    }
 
     #[test]
     fn probes_jcamp_before_extension() {

@@ -8,8 +8,7 @@ read-json`, Python and WebAssembly produce (see [Data model](../DATA_MODEL.md)).
 Parsing and writing stay in Rust.
 
 The C ABI version (`n4fmt_abi_version`) is independent of the library version.
-It is **0.2.0**: 0.1.0 symbols are unchanged, the read, export and convert
-entry points below are new.
+ABI **0.3.0** adds distinct status codes for unsupported read options and ambiguous formats.
 
 ## Functions
 
@@ -74,6 +73,8 @@ with `N4FMT_STATUS_INVALID_ARGUMENT`.
 | `N4FMT_STATUS_INVALID_DATA` | 5 | The input is recognized but cannot be decoded. |
 | `N4FMT_STATUS_UNKNOWN_TARGET` | 6 | The target is neither an export format nor a software preset. |
 | `N4FMT_STATUS_EXPORT_REFUSED` | 7 | The records or options cannot be represented in the target. |
+| `N4FMT_STATUS_UNSUPPORTED_OPTIONS` | 8 | The reader cannot apply the requested selection. |
+| `N4FMT_STATUS_AMBIGUOUS_FORMAT` | 9 | The format is ambiguous. |
 | `N4FMT_STATUS_INTERNAL` | 99 | A panic was caught inside the library (a bug). |
 
 On failure `*out_json` is `NULL` and, when `out_error` is not `NULL`,

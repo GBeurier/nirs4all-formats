@@ -11,13 +11,12 @@ nested lists, a spectral matrix, a wide data frame, or a tibble.
 
 ## Lite vs complete
 
-This package (`nirs4allformats.lite`) ships every reader **except** the
-Parquet/Arrow reader — the single biggest dependency. It keeps HDF5/netCDF,
-MATLAB and every core reader (JCAMP-DX, SPC, OPUS, ASD, ENVI, CSV, Excel, ...),
-which makes its source tarball noticeably smaller for size-sensitive installs.
+This package includes HDF5/netCDF, MATLAB and the core readers (JCAMP-DX, SPC,
+OPUS, ASD, ENVI, CSV, Excel, and others). Omitting the Arrow dependency makes
+its source tarball smaller.
 
-The default / complete package [`nirs4allformats`](../nirs4allformats) adds the
-Parquet/Arrow reader. The exported R API is identical; feeding this lite build a
+The complete package [`nirs4allformats`](../nirs4allformats) provides Parquet/Arrow
+and OpenSpecy RDS. The exported R API is identical; feeding this lite build a
 Parquet file returns an actionable error pointing there. Both packages are on
 R-universe:
 

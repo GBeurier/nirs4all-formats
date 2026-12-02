@@ -34,12 +34,15 @@ def forbidden_member(name: str) -> bool:
     # disguise a private directory on either host platform. Policy names and
     # sensitive extensions are case-insensitive.
     member = PurePosixPath(name.replace("\\", "/"))
-    parts = {part.casefold() for part in member.parts}
+    parts = tuple(part.casefold() for part in member.parts)
     member_name = member.name.casefold()
     suffix = member.suffix.casefold()
     return (
         "samples_local" in parts
-        or member_name == "samples_local.tar.gz.enc"
+        or member_name in {
+            "samples_local.tar.gz.enc", "92av3c.lan", "92av3c.spc", "spectralpython_readme.md"
+        }
+        or parts[-3:] == ("samples", "hyperspectral_cubes", "92av3gt.gis")
         or suffix in {".enc", ".key"}
     )
 

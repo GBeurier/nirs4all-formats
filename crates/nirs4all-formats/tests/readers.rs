@@ -5904,3 +5904,62 @@ fn workspace_file(relative: &str) -> std::path::PathBuf {
         .join("../..")
         .join(relative)
 }
+
+#[test]
+fn sig_and_sed_reject_malformed_measurements_without_shifting_fields() {
+    let sig = "Spectra Vista SIG Data\ndata=\n500 10 20 30\n501 11 BAD 31\n502 12 22 32\n";
+    let sig_with_missing_field = "Spectra Vista SIG Data\ndata=\n500\t10\t\t30\t40\n";
+    let sed_header =
+        "Version: 1\nInstrument: PSR-3500\nData:\nWvl\tRef. DN\tTarget DN\tReflect. %\n";
+    for (name, input, diagnostic) in [
+        (
+            "bad.sig",
+            sig.to_string(),
+            "SIG data line 4, field 3 (target)",
+        ),
+        (
+            "bad.sig",
+            sig_with_missing_field.to_string(),
+            "SIG data line 3, field 3 (target): missing field",
+        ),
+        (
+            "bad.sed",
+            format!("{sed_header}500\t10\tBAD\t30\t40\n"),
+            "SED data line 5, field 3 (Target DN)",
+        ),
+        (
+            "bad.sed",
+            format!("{sed_header}500\t10\t\t30\n"),
+            "SED data line 5, field 3 (Target DN): missing field",
+        ),
+        (
+            "bad.sed",
+            format!("{sed_header}500\t10\t20\t30\t40\n"),
+            "SED data line 5, field 5 (extra field)",
+        ),
+    ] {
+        let error = open_bytes(name, input.as_bytes()).unwrap_err();
+        assert!(matches!(error, Error::InvalidRecord(_)), "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn sig_and_sed_keep_explicit_nan_in_its_measurement_column() {
+    let rows = "500\t10\t20\t30\n\n501\t11\tNaN\t31\n502\t12\t22\t32\n";
+    for (name, header, target) in [
+        ("nan.sig", "Spectra Vista SIG Data\ndata=\n", "target"),
+        (
+            "nan.sed",
+            "Version: 1\nInstrument: PSR-3500\nData:\nWvl\tRef. DN\tTarget DN\tReflect. %\n",
+            "target_dn",
+        ),
+    ] {
+        let records = open_bytes(name, format!("{header}{rows}").as_bytes()).unwrap();
+        let signal = &records[0].signals[target];
+        assert_eq!(signal.axis.values, [500.0, 501.0, 502.0]);
+        assert_eq!(signal.values[0], 20.0);
+        assert!(signal.values[1].is_nan());
+        assert_eq!(signal.values[2], 22.0);
+    }
+}

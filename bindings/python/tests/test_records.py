@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
+from nirs4all_formats import SpectralRecord, SpectralRecordSet, plan_conversion, write_records
 
-from nirs4all_formats import SpectralRecordSet
 
-
-def _record_2d() -> dict:
+def _record_2d() -> dict[str, Any]:
     # A 2x3 image slice: dims ["y", "x"], spectral axis "x" (3 points),
     # a "y" coordinate of length 2. Flat values are C-order.
     return {
@@ -44,7 +45,7 @@ def _record_2d() -> dict:
             "format": "test-2d",
             "reader": "test",
             "reader_version": "0",
-            "sources": [],
+            "sources": [{"path": "synthetic", "sha256": "", "role": "primary"}],
             "record_schema_version": "0.2.0",
             "warnings": [],
         },
@@ -150,7 +151,7 @@ def test_to_torch_when_available() -> None:
                 "format": "t",
                 "reader": "t",
                 "reader_version": "0",
-                "sources": [],
+                "sources": [{"path": "synthetic", "sha256": "", "role": "primary"}],
                 "record_schema_version": "0.2.0",
                 "warnings": [],
             },
@@ -178,3 +179,22 @@ def test_missing_numeric_targets_become_nan() -> None:
     np.testing.assert_array_equal(protein, [1.5, np.nan, 2.0])
     assert np.isnan(records.to_sklearn(target="fat").target).all()
     assert records.to_sklearn(target="class").target.tolist() == ["a", None, "a"]
+
+
+def test_supplied_records_require_valid_shape_and_schema() -> None:
+    record = _record_2d()
+    record["signals"]["intensity"]["shape"] = [1, 3]
+    for import_records in (
+        lambda: SpectralRecord.from_dict(record),
+        lambda: SpectralRecordSet.from_dicts([record]),
+        lambda: plan_conversion([record], "records-json"),
+        lambda: write_records([record], "records-json"),
+    ):
+        with pytest.raises(ValueError, match=r"record 1: signal 'intensity'.*shape product") as exc:
+            import_records()
+        assert vars(exc.value)["code"] == "invalid_data"
+
+    record = _record_2d()
+    record["provenance"]["record_schema_version"] = "9.0.0"
+    with pytest.raises(ValueError, match="unsupported record schema version '9.0.0'"):
+        SpectralRecordSet.from_dicts([record])

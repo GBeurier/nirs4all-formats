@@ -5,7 +5,7 @@
 - Formats decodes vendor formats, including vendor containers such as HDF5; never `.n4a`. Parsers/sniffing live only in Rust; Python/R/WASM/C bindings call the registry and convert records. No modelling or GUI policy belongs here.
 - [IO](../nirs4all-io/AGENTS.md) owns inspection, configuration and dataset assembly; [Core](../nirs4all-core/AGENTS.md) owns the directed `.n4a` byte container/inventory. Sibling links are optional workspace navigation.
 - Core types/sniff contracts: `crates/nirs4all-formats-core/`; registry/readers: `crates/nirs4all-formats/`; CLI/C ABI: their sibling crates. Binding crates are excluded from workspace tests and need their own gates.
-- Start with [scope/roadmap](docs/ROADMAP.md), [current worklist and full gate](docs/STATUS.md), [data model](docs/DATA_MODEL.md) and [conformance](docs/CONFORMANCE.md).
+- Start with the [supported-format catalogue](docs/SUPPORTED_FORMATS.md), [data model](docs/DATA_MODEL.md) and [conformance](docs/CONFORMANCE.md). Active release work is tracked in [RELEASE_BACKLOG.md](RELEASE_BACKLOG.md).
 - Detailed commands/contracts are retained in [operations](AGENT_OPERATIONS.md).
 
 - Formats has no dependency on the Python `nirs4all` library; it produces the records consumed downstream.
@@ -16,16 +16,15 @@
 - Implement bytes/no-filesystem paths when possible; sidecar-required formats must refuse the unsupported path explicitly.
 - Reader acceptance covers sniffing, normalized output, metadata/provenance/warnings, truncation/corruption and reference comparisons, not a single parsed file.
 - Keep goldens distinct from full-array reference conformance and respect named tolerances/skips.
-- Register new readers and feature gates in both module/registry lists.
-- Add licensed samples and per-format docs; update FORMAT_MATRIX/IMPLEMENTATION_DASHBOARD on support changes.
+- Register new readers and feature gates in the `register_readers!` list in `readers/mod.rs`.
+- Add licensed samples and per-format docs; update the supported-format catalogue and regenerate `demo/formats.json` with `python demo/gen_formats.py` on support changes.
 - Rebless goldens only after review with the documented opt-in.
-- Never import/link GPL reference readers into the MIT runtime.
-- Isolate them in conformance subprocesses.
+- Run GPL reference readers in isolated conformance subprocesses. The runtime uses the project dual license.
 - Commit redistributable fixtures in `samples/`; restricted/private fixtures stay in `samples_local/`; public demo samples must be GPL-free.
 
 ## Commands and conventions
 
-Source Cargo's environment if needed: `. "$HOME/.cargo/env"`. Run the full current sequence in `docs/STATUS.md`, including feature/no-fs, binding and docs checks; update that status only with actual evidence.
+Source Cargo's environment if needed: `. "$HOME/.cargo/env"`. Run affected checks for source changes and the full [release checks](docs/maintenance/quality_gates.md) on a frozen candidate.
 
 ```bash
 cargo fmt --all --check

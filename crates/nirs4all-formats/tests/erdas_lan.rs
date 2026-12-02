@@ -3,9 +3,11 @@ use nirs4all_formats::{
 };
 
 #[test]
-fn reads_aviris_indian_pines_erdas_lan_cube() {
-    let records = open_path(workspace_file("samples/hyperspectral_cubes/92AV3C.lan"))
-        .expect("open AVIRIS LAN");
+fn reads_aviris_synthetic_erdas_lan_cube() {
+    let records = open_path(workspace_file(
+        "samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan",
+    ))
+    .expect("open AVIRIS LAN");
 
     assert_eq!(records.len(), 21_025);
     let first = &records[0];
@@ -14,7 +16,7 @@ fn reads_aviris_indian_pines_erdas_lan_cube() {
     assert_eq!(first.metadata["sample_id"].as_str(), Some("pixel_y0_x0"));
     assert_eq!(first.metadata["x_index"].as_u64(), Some(0));
     assert_eq!(first.metadata["y_index"].as_u64(), Some(0));
-    assert_eq!(first.targets["land_cover_class"].as_u64(), Some(3));
+    assert_eq!(first.targets["land_cover_class"].as_u64(), Some(0));
     assert_eq!(first.provenance.sources.len(), 3);
     assert_eq!(first.provenance.sources[0].role, "primary");
     assert_eq!(first.provenance.sources[1].role, "wavelength_sidecar");
@@ -34,19 +36,16 @@ fn reads_aviris_indian_pines_erdas_lan_cube() {
     assert_eq!(signal.axis.kind, AxisKind::Wavelength);
     assert_eq!(signal.axis.unit, "nm");
     assert_eq!(signal.axis.values.len(), 220);
-    assert!((signal.axis.values[0] - 400.019989).abs() < 0.000001);
-    assert!((signal.axis.values[219] - 2498.959961).abs() < 0.000001);
-    assert_eq!(
-        &signal.values[..5],
-        &[3172.0, 4142.0, 4506.0, 4279.0, 4782.0]
-    );
-    assert!((signal.values.iter().sum::<f64>() - 554_098.0).abs() < 0.000001);
+    assert!((signal.axis.values[0] - 400.0).abs() < 0.000001);
+    assert!((signal.axis.values[219] - 619.0).abs() < 0.000001);
+    assert_eq!(&signal.values[..5], &[0.0, 103.0, 206.0, 309.0, 412.0]);
+    assert!((signal.values.iter().sum::<f64>() - 2_481_270.0).abs() < 0.000001);
 
     let last = records.last().expect("last");
     assert_eq!(last.metadata["sample_id"].as_str(), Some("pixel_y144_x144"));
     assert_eq!(last.metadata["x_index"].as_u64(), Some(144));
     assert_eq!(last.metadata["y_index"].as_u64(), Some(144));
-    assert_eq!(last.targets["land_cover_class"].as_u64(), Some(0));
+    assert_eq!(last.targets["land_cover_class"].as_u64(), Some(12));
     // G2 (2026-05-23): the `erdas_lan_aviris_experimental` flag is a
     // format-wide status carried only by the first record, not
     // repeated 21,025 times.
@@ -58,7 +57,7 @@ fn reads_aviris_indian_pines_erdas_lan_cube() {
     let options =
         ReadOptions::default().with_cube_window(CubeWindow::new(10, Some(12), 20, Some(22)));
     let roi = open_path_with_options(
-        workspace_file("samples/hyperspectral_cubes/92AV3C.lan"),
+        workspace_file("samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan"),
         &options,
     )
     .expect("open AVIRIS LAN ROI");
@@ -87,8 +86,8 @@ fn reads_aviris_indian_pines_erdas_lan_cube() {
 }
 
 #[test]
-fn reads_aviris_indian_pines_erdas_lan_sparse_mask() {
-    let path = workspace_file("samples/hyperspectral_cubes/92AV3C.lan");
+fn reads_aviris_synthetic_erdas_lan_sparse_mask() {
+    let path = workspace_file("samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan");
     let full = open_path(&path).expect("open AVIRIS LAN");
 
     let pixels = vec![(0, 0), (72, 36), (144, 144), (10, 20)];
@@ -141,8 +140,8 @@ fn reads_aviris_indian_pines_erdas_lan_sparse_mask() {
 }
 
 #[test]
-fn reads_aviris_indian_pines_as_single_nd_cube() {
-    let path = workspace_file("samples/hyperspectral_cubes/92AV3C.lan");
+fn reads_aviris_synthetic_as_single_nd_cube() {
+    let path = workspace_file("samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan");
     let per_pixel = open_path(&path).expect("open AVIRIS LAN");
 
     let options = ReadOptions::default().single_record();

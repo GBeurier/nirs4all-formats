@@ -2,10 +2,23 @@
 
 All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
-uses an `0.1.0-alpha.*` line whose public surface is stable in shape but may
-still change before 1.0.
+versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
 ## [Unreleased]
+
+### Compatibility for the 0.4 series
+
+- Read options are applied or explicitly refused across path and memory routes.
+  Python, R and WASM expose window, ordered pixel and dense cube selection.
+  The C ABI is 0.3.0 with separate unsupported-option and ambiguity statuses.
+- Planning, writing and Python record imports validate schema 0.2.0, signal
+  shape, coordinates and axis order before accepting externally supplied records.
+- ENVI dense and pixel reads retain the same georeferencing. Declared no-data
+  points are represented as missing measurements. Malformed SIG and SED rows
+  report their location. Code that relied on ignoring options or malformed
+  rows should handle the corresponding errors.
+- Public AVIRIS-layout tests use a reproducible synthetic scene. Add new built-in
+  readers in the Rust registry and describe their support in the public catalogue.
 
 ### Added
 

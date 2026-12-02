@@ -1,23 +1,3 @@
-sample_path <- function(relative) {
-  env_root <- Sys.getenv("NIRS4ALL_FORMATS_REPO", unset = "")
-  root <- if (nzchar(env_root)) {
-    env_root
-  } else {
-    # Fragile fallback: walk up to a presumed repo root. Its depth depends on
-    # where R CMD check creates the .Rcheck tree, so do NOT require it to exist.
-    normalizePath(file.path(testthat::test_path(), "../../../../.."), mustWork = FALSE)
-  }
-  p <- file.path(root, relative)
-  # The sample fixtures live in the repo's samples/ tree and are NOT bundled in
-  # the package (too large for CRAN). When they are unreachable — an installed /
-  # CRAN / off-tree check — skip rather than error. CI sets NIRS4ALL_FORMATS_REPO
-  # so the tests actually run against the checked-out samples.
-  if (!file.exists(p)) {
-    testthat::skip(paste("sample fixture not available off-tree:", relative))
-  }
-  p
-}
-
 test_that("records are loaded through the Rust backend", {
   records <- nirs4allformats_open_records(sample_path("samples/csv_tsv/synthetic_nirs.csv"))
 
@@ -43,20 +23,24 @@ test_that("flat dataset rejects mixed spectral identities", {
   records <- nirs4allformats_open_records(
     sample_path("samples/csv_tsv/synthetic_nirs.csv"))
   records <- records[1:2]
-  original <- nirs4allformats:::nirs4allformats_dataset_from_records(records)
+  dataset_from_records <- get(
+    "nirs4allformats_dataset_from_records",
+    envir = environment(nirs4allformats_open_records)
+  )
+  original <- dataset_from_records(records)
   expect_equal(dim(original$x), c(2, 200))
   signal <- names(records[[2]]$signals)[[1]]
   wrong_unit <- records
   wrong_unit[[2]]$signals[[signal]]$axis$unit <- "cm-1"
-  expect_error(nirs4allformats:::nirs4allformats_dataset_from_records(wrong_unit),
+  expect_error(dataset_from_records(wrong_unit),
                "different axes or units")
   wrong_kind <- records
   wrong_kind[[2]]$signals[[signal]]$axis$kind <- "wavenumber"
-  expect_error(nirs4allformats:::nirs4allformats_dataset_from_records(wrong_kind),
+  expect_error(dataset_from_records(wrong_kind),
                "different axes or units")
   wrong_type <- records
   wrong_type[[2]]$signals[[signal]]$signal_type <- "reflectance"
-  expect_error(nirs4allformats:::nirs4allformats_dataset_from_records(wrong_type),
+  expect_error(dataset_from_records(wrong_type),
                "different signal types")
 })
 
@@ -75,13 +59,9 @@ test_that("walk_path returns parsed entries", {
   }
 })
 
-test_that("optional large readers are available in the complete build", {
-  # This is the complete build: the HDF5, Parquet and MATLAB readers are all
-  # compiled in, so these read instead of raising any "not available" error.
-  # (The nirs4allformats.lite sibling drops only Parquet.)
+test_that("both builds decode HDF5 and MATLAB", {
   for (relative in c(
     "samples/hdf5/synthetic_nirs.h5",
-    "samples/parquet/synthetic_nirs.parquet",
     "samples/matlab/synthetic_nirs_v5.mat"
   )) {
     records <- nirs4allformats_open_records(sample_path(relative))
@@ -98,11 +78,40 @@ test_that("spectra convert to exchange formats and read back", {
   report <- nirs4allformats_convert(source, "opus", out, base_name = "set")
   expect_equal(basename(report$files), "set.dx")
   expect_equal(report$format, "jcamp-dx")
+  expect_named(report, c("conversions", "files", "format", "losses"), ignore.order = TRUE)
   expect_true("targets_in_comments" %in% vapply(report$losses, `[[`, character(1), "code"))
   records <- nirs4allformats_open_records(report$files)
   expect_equal(unlist(records[[1]]$signals[[1]]$values), c(0.5, 0.25, 0.75))
   expect_error(nirs4allformats_convert(source, "opus", out, base_name = "set"), "already exists")
   expect_error(nirs4allformats_convert(source, "unknown", out), "unknown export target")
   targets <- nirs4allformats_export_targets()
+  expect_named(targets, c("formats", "requirements", "software"), ignore.order = TRUE)
+  expect_true(length(targets$requirements) > 0L)
   expect_true("galactic-spc" %in% vapply(targets$formats, `[[`, character(1), "format"))
+})
+
+test_that("raw reads validate cube options and accept an empty sidecar map", {
+  skip_if_not(nirs4allformats_native_available())
+  path <- sample_path("samples/csv_tsv/synthetic_nirs.csv")
+  bytes <- read_bytes(path)
+  name <- basename(path)
+  expect_equal(nirs4allformats_open_with_sidecars(name, bytes),
+               nirs4allformats_open_bytes(name, bytes))
+  expect_error(nirs4allformats_open_records(path, rows = c(0.5, 2)), "rows must contain")
+  expect_error(nirs4allformats_open_records(path, cols = c(0, Inf)), "cols must contain")
+  expect_error(nirs4allformats_open_records(path, single_record = 1),
+               "single_record must be TRUE or FALSE")
+  expect_error(nirs4allformats_open_bytes(name, bytes, pixels = matrix(NA, 1, 2)),
+               "non-empty two-column matrix")
+  expect_error(nirs4allformats_open_bytes(name, bytes, rows = c(0, 1), pixels = matrix(0, 1, 2)),
+               "rows/cols cannot be combined")
+  expect_error(nirs4allformats_open_bytes(name, bytes, pixels = matrix(0, 1, 2),
+                                       single_record = TRUE),
+               "sparse pixel mask is incompatible")
+  expect_error(nirs4allformats_open_records(path, rows = c(0, 1)),
+               "does not support read options")
+  expect_error(nirs4allformats_open_bytes(name, bytes, cols = c(0, 1)),
+               "does not support read options")
+  expect_error(nirs4allformats_open_with_sidecars(name, bytes, single_record = TRUE),
+               "does not support read options")
 })

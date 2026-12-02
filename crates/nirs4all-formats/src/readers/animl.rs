@@ -307,7 +307,7 @@ fn build_animl_record(
         provenance: provenance("animl", reader, source, Vec::new()),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(record)
 }
 

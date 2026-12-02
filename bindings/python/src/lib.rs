@@ -26,6 +26,21 @@ fn map_err<E: std::fmt::Display>(err: E) -> PyErr {
     PyIOError::new_err(err.to_string())
 }
 
+fn error_with_code(py: Python<'_>, exception: PyErr, code: &str) -> PyErr {
+    if let Err(attribute_error) = exception.value(py).setattr("code", code) {
+        return attribute_error;
+    }
+    exception
+}
+
+fn read_error(py: Python<'_>, error: nirs4all_formats::Error) -> PyErr {
+    error_with_code(py, PyIOError::new_err(error.to_string()), error.code())
+}
+
+fn value_error(py: Python<'_>, error: impl std::fmt::Display, code: &str) -> PyErr {
+    error_with_code(py, PyValueError::new_err(error.to_string()), code)
+}
+
 fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, PyErr> {
     serde_json::to_value(value).map_err(|err| PyValueError::new_err(err.to_string()))
 }
@@ -63,7 +78,7 @@ fn build_options(
 #[pyfunction]
 #[pyo3(name = "probe_path", text_signature = "(path)")]
 fn py_probe_path(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
-    let probes = probe_path(&path).map_err(map_err)?;
+    let probes = probe_path(&path).map_err(|error| read_error(py, error))?;
     let value = to_json(probes)?;
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
@@ -89,7 +104,7 @@ fn py_open_path(
     single_record: bool,
 ) -> PyResult<Py<PyAny>> {
     let options = build_options(rows, cols, pixels, single_record)?;
-    let records = open_path_with_options(&path, &options).map_err(map_err)?;
+    let records = open_path_with_options(&path, &options).map_err(|error| read_error(py, error))?;
     let value = to_json(records)?;
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
@@ -115,7 +130,8 @@ fn py_open_bytes(
     single_record: bool,
 ) -> PyResult<Py<PyAny>> {
     let options = build_options(rows, cols, pixels, single_record)?;
-    let records = open_bytes_with_options(&name, bytes, &options).map_err(map_err)?;
+    let records =
+        open_bytes_with_options(&name, bytes, &options).map_err(|error| read_error(py, error))?;
     let value = to_json(records)?;
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
@@ -147,8 +163,8 @@ fn py_open_with_sidecars(
         map.insert(PathBuf::from(key), value);
     }
     let resolver: Arc<dyn SidecarResolver> = Arc::new(map);
-    let records =
-        open_with_sidecars_and_options(&name, bytes, resolver, &options).map_err(map_err)?;
+    let records = open_with_sidecars_and_options(&name, bytes, resolver, &options)
+        .map_err(|error| read_error(py, error))?;
     let value = to_json(records)?;
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
@@ -195,7 +211,7 @@ fn py_walk_path(
         skip_unsupported: !include_unsupported,
         read_options,
     };
-    let entries = walk_path(&path, &options).map_err(map_err)?;
+    let entries = walk_path(&path, &options).map_err(|error| read_error(py, error))?;
 
     let payload: Vec<serde_json::Value> = entries
         .into_iter()
@@ -225,6 +241,15 @@ fn py_walk_path(
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
 
+/// Validate externally supplied records before constructing Python projections.
+#[pyfunction]
+#[pyo3(name = "_validate_records")]
+fn py_validate_records(py: Python<'_>, records: &Bound<'_, PyAny>) -> PyResult<()> {
+    let records: Vec<SpectralRecord> =
+        depythonize(records).map_err(|error| value_error(py, error, "invalid_argument"))?;
+    SpectralRecord::validate_all(&records).map_err(|error| value_error(py, &error, error.code()))
+}
+
 /// Write record dicts to an export format or software preset.
 #[pyfunction]
 #[pyo3(name = "write_records", text_signature = "(records, target, options)")]
@@ -234,11 +259,11 @@ fn py_write_records(
     target: &str,
     options: &Bound<'_, PyDict>,
 ) -> PyResult<Py<PyAny>> {
-    let invalid = |err: pythonize::PythonizeError| PyValueError::new_err(err.to_string());
+    let invalid = |error| value_error(py, error, "invalid_argument");
     let records: Vec<SpectralRecord> = depythonize(records).map_err(invalid)?;
     let options: WriteOptions = depythonize(options.as_any()).map_err(invalid)?;
     let output = write_records(&records, target, &options)
-        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        .map_err(|error| value_error(py, &error, error.code()))?;
     let files = PyList::empty(py);
     for file in &output.files {
         let entry = PyDict::new(py);
@@ -270,11 +295,11 @@ fn py_plan_conversion(
     target: Option<&str>,
     options: &Bound<'_, PyDict>,
 ) -> PyResult<Py<PyAny>> {
-    let invalid = |err: pythonize::PythonizeError| PyValueError::new_err(err.to_string());
+    let invalid = |error| value_error(py, error, "invalid_argument");
     let records: Vec<SpectralRecord> = depythonize(records).map_err(invalid)?;
     let options: PlanOptions = depythonize(options.as_any()).map_err(invalid)?;
     let plan = plan_conversion(&records, target, &options)
-        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        .map_err(|error| value_error(py, &error, error.code()))?;
     let value = to_json(&plan)?;
     Ok(pythonize(py, &value).map_err(map_err)?.unbind())
 }
@@ -293,6 +318,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_open_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(py_open_with_sidecars, m)?)?;
     m.add_function(wrap_pyfunction!(py_walk_path, m)?)?;
+    m.add_function(wrap_pyfunction!(py_validate_records, m)?)?;
     m.add_function(wrap_pyfunction!(py_write_records, m)?)?;
     m.add_function(wrap_pyfunction!(py_export_targets, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_conversion, m)?)?;

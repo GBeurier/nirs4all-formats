@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::SignalType;
 
+/// Schema version accepted and emitted by this release.
+pub const RECORD_SCHEMA_VERSION: &str = "0.2.0";
+
 /// Semantic kind of a spectral axis.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,22 +42,23 @@ pub struct SpectralAxis {
 
 impl SpectralAxis {
     pub fn new(values: Vec<f64>, unit: impl Into<String>, kind: AxisKind) -> Result<Self> {
-        if values.is_empty() {
-            return Err(Error::InvalidRecord("spectral axis is empty".to_string()));
-        }
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(Error::InvalidRecord(
-                "spectral axis coordinates must be finite".to_string(),
-            ));
-        }
-
-        let order = detect_order(&values);
+        let order = axis_order(&values)?;
         Ok(Self {
             values,
             unit: unit.into(),
             kind,
             order,
         })
+    }
+
+    /// Check the values and the declared ordering of a supplied axis.
+    pub fn validate(&self) -> Result<()> {
+        if self.order != axis_order(&self.values)? {
+            return Err(Error::InvalidRecord(
+                "axis order does not match its coordinates".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Build a 0-based integer index axis of length `n` (`Index` kind,
@@ -90,6 +94,7 @@ pub struct SpectralArray {
     #[serde(deserialize_with = "nan_from_null")]
     pub values: Vec<f64>,
     /// Per-dimension extent; `shape.len() == dims.len()`.
+    #[cfg_attr(target_arch = "wasm32", serde(serialize_with = "serialize_shape"))]
     pub shape: Vec<usize>,
     /// Dimension names; unique, non-empty, exactly one is `"x"`.
     pub dims: Vec<String>,
@@ -100,6 +105,16 @@ pub struct SpectralArray {
     pub unit: Option<String>,
     pub role: String,
     pub source: String,
+}
+
+// Serde sends usize to serialize_u64 even on wasm32. Encode native 32-bit
+// dimensions at their actual width so JS receives Numbers alongside BigInt metadata.
+#[cfg(target_arch = "wasm32")]
+fn serialize_shape<S: serde::Serializer>(
+    shape: &[usize],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_seq(shape.iter().map(|&extent| extent as u32))
 }
 
 impl SpectralArray {
@@ -120,29 +135,17 @@ impl SpectralArray {
                 "1-D spectral array dims must be exactly [\"x\"]; use new_nd for multi-dimensional signals".to_string(),
             ));
         }
-        if values.is_empty() {
-            return Err(Error::InvalidRecord(
-                "spectral array values are empty".to_string(),
-            ));
-        }
-        if values.len() != axis.values.len() {
-            return Err(Error::InvalidRecord(
-                "1-D spectral array values length must equal its axis length".to_string(),
-            ));
-        }
-
-        let shape = vec![axis.values.len()];
-        Ok(Self {
-            axis,
-            values,
-            shape,
+        Self::new_nd(
+            vec![values.len()],
             dims,
-            coords: BTreeMap::new(),
+            axis,
+            BTreeMap::new(),
+            values,
             signal_type,
             unit,
-            role: role.into(),
-            source: source.into(),
-        })
+            role,
+            source,
+        )
     }
 
     /// Construct an N-dimensional spectral channel.
@@ -164,6 +167,31 @@ impl SpectralArray {
         role: impl Into<String>,
         source: impl Into<String>,
     ) -> Result<Self> {
+        let array = Self {
+            axis,
+            values,
+            shape,
+            dims,
+            coords,
+            signal_type,
+            unit,
+            role: role.into(),
+            source: source.into(),
+        };
+        array.validate()?;
+        Ok(array)
+    }
+
+    /// Check the shape, dimension names and coordinates of a supplied array.
+    pub fn validate(&self) -> Result<()> {
+        let Self {
+            shape,
+            dims,
+            axis,
+            coords,
+            values,
+            ..
+        } = self;
         if shape.is_empty() || shape.len() != dims.len() {
             return Err(Error::InvalidRecord(
                 "spectral array shape and dims must be non-empty and equal length".to_string(),
@@ -174,8 +202,9 @@ impl SpectralArray {
                 "spectral array shape extents must all be greater than zero".to_string(),
             ));
         }
-        let unique: std::collections::BTreeSet<&String> = dims.iter().collect();
-        if unique.len() != dims.len() || dims.iter().any(|dim| dim.is_empty()) {
+        let duplicate = dims.len() > 1
+            && dims.iter().collect::<std::collections::BTreeSet<_>>().len() != dims.len();
+        if duplicate || dims.iter().any(|dim| dim.is_empty()) {
             return Err(Error::InvalidRecord(
                 "spectral array dims must be unique and non-empty".to_string(),
             ));
@@ -206,12 +235,18 @@ impl SpectralArray {
                 "spectral 'x' axis length must match its shape extent".to_string(),
             ));
         }
+        axis.validate()
+            .map_err(|error| invalid_context("spectral 'x' axis", error))?;
         for (dim_index, dim) in dims.iter().enumerate() {
             if dim == "x" {
                 continue;
             }
             match coords.get(dim) {
-                Some(coord) if coord.values.len() == shape[dim_index] => {}
+                Some(coord) if coord.values.len() == shape[dim_index] => {
+                    coord.validate().map_err(|error| {
+                        invalid_context(&format!("coordinate for dim '{dim}'"), error)
+                    })?;
+                }
                 Some(_) => {
                     return Err(Error::InvalidRecord(format!(
                         "coordinate for dim '{dim}' length must match its shape extent"
@@ -225,17 +260,12 @@ impl SpectralArray {
             }
         }
 
-        Ok(Self {
-            axis,
-            values,
-            shape,
-            dims,
-            coords,
-            signal_type,
-            unit,
-            role: role.into(),
-            source: source.into(),
-        })
+        if coords.len() != dims.len() - 1 {
+            return Err(Error::InvalidRecord(
+                "unexpected coordinate keys; coords must match the non-spectral dims".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Number of dimensions.
@@ -329,7 +359,31 @@ pub struct SpectralRecord {
 }
 
 impl SpectralRecord {
+    /// Check all supplied records, reporting the one-based index of any failure.
+    pub fn validate_all(records: &[Self]) -> Result<()> {
+        for (index, record) in records.iter().enumerate() {
+            record
+                .validate()
+                .map_err(|error| invalid_context(&format!("record {}", index + 1), error))?;
+        }
+        Ok(())
+    }
+
+    /// Check the record schema, provenance and signal arrays.
     pub fn validate(&self) -> Result<()> {
+        self.validate_envelope()?;
+        for (name, signal) in &self.signals {
+            signal
+                .validate()
+                .map_err(|error| invalid_context(&format!("signal '{name}'"), error))?;
+        }
+        Ok(())
+    }
+
+    /// Check the record-level envelope after constructing all arrays through
+    /// checked constructors. Use [`Self::validate`] for externally supplied records.
+    #[doc(hidden)]
+    pub fn validate_envelope(&self) -> Result<()> {
         if self.signals.is_empty() {
             return Err(Error::InvalidRecord(
                 "record must contain at least one signal".to_string(),
@@ -340,23 +394,46 @@ impl SpectralRecord {
                 "record provenance must contain at least one source".to_string(),
             ));
         }
+        if self.provenance.record_schema_version != RECORD_SCHEMA_VERSION {
+            return Err(Error::InvalidRecord(format!(
+                "unsupported record schema version '{}'; expected '{RECORD_SCHEMA_VERSION}'",
+                self.provenance.record_schema_version
+            )));
+        }
         Ok(())
     }
 }
 
-fn detect_order(values: &[f64]) -> AxisOrder {
+fn invalid_context(context: &str, error: Error) -> Error {
+    match error {
+        Error::InvalidRecord(message) => Error::InvalidRecord(format!("{context}: {message}")),
+        other => other,
+    }
+}
+
+fn axis_order(values: &[f64]) -> Result<AxisOrder> {
+    let Some(first) = values.first() else {
+        return Err(Error::InvalidRecord("spectral axis is empty".to_string()));
+    };
+    let non_finite = || Error::InvalidRecord("axis coordinates must be finite".to_string());
+    if !first.is_finite() {
+        return Err(non_finite());
+    }
     let mut asc = true;
     let mut desc = true;
     for pair in values.windows(2) {
+        if !pair[1].is_finite() {
+            return Err(non_finite());
+        }
         asc &= pair[0] <= pair[1];
         desc &= pair[0] >= pair[1];
     }
-    match (asc, desc) {
+    Ok(match (asc, desc) {
         (true, false) => AxisOrder::Ascending,
         (false, true) => AxisOrder::Descending,
         (true, true) => AxisOrder::Ascending,
         (false, false) => AxisOrder::NonMonotonic,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -412,7 +489,9 @@ mod tests {
             "file",
         )
         .unwrap_err();
-        assert!(err.to_string().contains("equal its axis length"));
+        assert!(err
+            .to_string()
+            .contains("axis length must match its shape extent"));
     }
 
     #[test]
@@ -515,6 +594,55 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("unique"));
+    }
+
+    #[test]
+    fn supplied_arrays_reject_invalid_geometry_or_coordinates() {
+        let (x, coords) = nd_2x3();
+        let original = SpectralArray::new_nd(
+            vec![2, 3],
+            vec!["y".to_string(), "x".to_string()],
+            x,
+            coords,
+            vec![0.0; 6],
+            SignalType::RawCounts,
+            None,
+            "intensity",
+            "file",
+        )
+        .unwrap();
+
+        let mut bad = original.clone();
+        bad.shape = vec![usize::MAX, 2];
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("overflows"));
+
+        let mut bad = original.clone();
+        bad.axis.order = AxisOrder::Descending;
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("axis order"));
+
+        let mut bad = original.clone();
+        bad.coords.get_mut("y").unwrap().values[1] = f64::INFINITY;
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("must be finite"));
+
+        let mut bad = original;
+        bad.coords.insert("x".to_string(), SpectralAxis::index(3));
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected coordinate"));
     }
 
     #[test]

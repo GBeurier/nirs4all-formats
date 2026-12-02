@@ -21,11 +21,11 @@ fn refuses_committed_non_spectral_sidecars_reports_and_negative_fixtures() {
             "AnIML contains no supported axis series",
         ),
         (
-            "samples/hyperspectral_cubes/92AV3C.spc",
+            "samples/hyperspectral_cubes/synthetic/synthetic_aviris.spc",
             "unsupported format",
         ),
         (
-            "samples/hyperspectral_cubes/92AV3GT.GIS",
+            "samples/hyperspectral_cubes/synthetic/92AV3GT.GIS",
             "unsupported format",
         ),
         (

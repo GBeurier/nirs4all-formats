@@ -31,6 +31,16 @@ chapter must be read by interleaving N1 with N2 in reverse order, rather than by
 concatenating the PDFs. OCR is a navigation aid; it is insufficient for copying
 numeric coefficients or inferring binary field codes.
 
+An independent review in November 2026 checked the page references and
+factory calibration filenames. The source identities below allow maintainers
+to match their local copies without sharing the scans.
+
+| Document | SHA-256 |
+|---|---|
+| `RapitecUserManual.pdf` | `42dfaa1fe9aed832d9b8a49700509c5079f14ba78465d5ff533c0d63cf89f65e` |
+| `3. Calibration 1.pdf` | `744e285599ad364f740898c1caac9ace0a8cbe799ae6ee5c34f9ac593066e24c` |
+| `3. Calibration 2.pdf` | `8178b119bc2a8dde54c36ecf2539e510131648c94c4957d756a88e048df78926` |
+
 ## File roles
 
 | Component | Documented role | What remains unverified |

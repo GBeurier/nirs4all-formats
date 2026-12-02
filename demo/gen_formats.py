@@ -1,107 +1,73 @@
 #!/usr/bin/env python3
-"""Generate demo/formats.json from the authoritative docs/FORMAT_MATRIX.md table.
+"""Generate the browser catalogue from the public support table."""
 
-The demo's "supported formats" table is derived from the project's own matrix so
-it never drifts by hand. Run it from build.sh / CI before assembling the page.
-"""
+import argparse
 import json
-import pathlib
-import sys
+from itertools import takewhile
+from pathlib import Path
 
-HERE = pathlib.Path(__file__).resolve().parent
-MATRIX = HERE.parent / "docs" / "FORMAT_MATRIX.md"
-OUT = HERE / "formats.json"
-
-
-def to_int(s):
-    s = (s or "").strip()
-    return int(s) if s.isdigit() else 0
-
-
-def status_of(coverage):
-    c = coverage.lower()
-    if "not viable" in c or "non viable" in c:
-        return "sourcing"            # parser blocked — needs real samples/specs
-    if "out of scope" in c or "hors-scope" in c or "hors scope" in c:
-        return "outscope"
-    if "useful but incomplete" in c or "utile incomplet" in c:
-        return "partial"             # parser exists but incomplete
-    if "adjacent" in c:
-        return "adjacent"            # neighbouring domain (Raman/MS/AFM), reads or disambiguates
-    if "targeted publishable" in c or ("diffusable" in c and "cibl" in c):
-        return "targeted"            # publishable if the scope is stated
-    if "publishable" in c or "diffusable" in c:
-        return "supported"           # main active variants covered
-    return "partial"
-
-
-COLS = {
-    "name": ("Name", "Nom"),
-    "vendor": ("Vendor", "Vendeur"),
-    "ext": ("Extensions",),
-    "variants": ("Variants",),
-    "ok": ("Validated", "Validés"),
-    "partial": ("Partial", "Partiels"),
-    "planned": ("Planned", "Planifiés"),
-    "blocked": ("Blocked", "Bloqués"),
-    "coverage": ("NIRS coverage", "Couverture NIRS"),
-    "priority": ("Priority", "Priorité"),
+HERE = Path(__file__).resolve().parent
+CATALOGUE = HERE.parent / "docs" / "SUPPORTED_FORMATS.md"
+OUTPUT = HERE / "formats.json"
+STATUSES = {
+    "Supported": "supported",
+    "Scoped": "targeted",
+    "Partial": "partial",
+    "Adjacent": "adjacent",
+    "Sourcing": "sourcing",
+    "Out of scope": "outscope",
 }
 
 
-def main():
-    if not MATRIX.exists():
-        sys.exit(f"matrix not found: {MATRIX}")
-    lines = MATRIX.read_text().splitlines()
-    try:
-        hi = next(
-            i for i, l in enumerate(lines)
-            if l.startswith("|") and ("NIRS coverage" in l or "Couverture NIRS" in l)
-        )
-    except StopIteration:
-        sys.exit("could not find the matrix header row")
-    headers = [h.strip() for h in lines[hi].strip().strip("|").split("|")]
-    idx = {h: i for i, h in enumerate(headers)}
-
-    def col(cells, key):
-        for name in COLS[key]:
-            if name in idx and idx[name] < len(cells):
-                return cells[idx[name]].strip()
-        return ""
+def catalogue_json() -> str:
+    lines = CATALOGUE.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## Catalogue") + 2
+    table = list(takewhile(lambda line: line.startswith("|"), lines[start:]))
+    headers = [field.strip() for field in table[0].strip("|").split("|")]
 
     formats = []
-    for l in lines[hi + 2:]:
-        if not l.startswith("|"):
-            break
-        cells = [c.strip() for c in l.strip().strip("|").split("|")]
-        if len(cells) != len(headers):
-            continue
-        coverage = col(cells, "coverage")
-        formats.append({
-            "name": col(cells, "name"),
-            "vendor": col(cells, "vendor"),
-            "ext": col(cells, "ext"),
-            "variants": to_int(col(cells, "variants")),
-            "ok": to_int(col(cells, "ok")),
-            "partial": to_int(col(cells, "partial")),
-            "planned": to_int(col(cells, "planned")),
-            "blocked": to_int(col(cells, "blocked")),
-            "priority": (col(cells, "priority").split() or [""])[0],
-            "status": status_of(coverage),
-        })
+    for line in table[2:]:
+        cells = [field.strip() for field in line.strip("|").split("|")]
+        row = dict(zip(headers, cells, strict=True))
+        entry = {
+            "name": row["Name"],
+            "vendor": row["Vendor"],
+            "ext": row["Extensions"].replace("`", ""),
+            "variants": int(row["Variants"]),
+            "ok": int(row["Validated"]),
+            "partial": int(row["Partial"]),
+            "planned": int(row["Planned"]),
+            "blocked": int(row["Blocked"]),
+            "status": STATUSES[row["NIRS coverage"]],
+        }
+        total = sum(entry[field] for field in ("ok", "partial", "planned", "blocked"))
+        if entry["variants"] != total:
+            raise ValueError(f"Inconsistent variant counts for {entry['name']}")
+        formats.append(entry)
+    if not formats:
+        raise ValueError(f"No format entries in {CATALOGUE}")
 
-    order = {"supported": 0, "targeted": 1, "partial": 2, "adjacent": 3, "sourcing": 4, "outscope": 5}
-    formats.sort(key=lambda f: (order.get(f["status"], 9), -f["ok"], f["name"].lower()))
-
+    order = {status: position for position, status in enumerate(STATUSES.values())}
+    formats.sort(key=lambda row: (order[row["status"]], -row["ok"], row["name"].lower()))
     summary = {"families": len(formats)}
-    for f in formats:
-        summary[f["status"]] = summary.get(f["status"], 0) + 1
-    summary["validated_variants"] = sum(f["ok"] for f in formats)
-    summary["partial_variants"] = sum(f["partial"] for f in formats)
+    for row in formats:
+        status = row["status"]
+        summary[status] = summary.get(status, 0) + 1
+    summary["validated_variants"] = sum(row["ok"] for row in formats)
+    summary["partial_variants"] = sum(row["partial"] for row in formats)
+    return json.dumps({"summary": summary, "formats": formats}, ensure_ascii=False, indent=1) + "\n"
 
-    OUT.write_text(json.dumps({"summary": summary, "formats": formats}, ensure_ascii=False, indent=1))
-    print(f"wrote {OUT.relative_to(HERE.parent)} — {summary['families']} families, "
-          f"{summary['validated_variants']} validated variants")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="check the tracked catalogue for drift")
+    args = parser.parse_args()
+    rendered = catalogue_json()
+    if args.check:
+        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != rendered:
+            parser.exit(1, "demo/formats.json is stale: run python demo/gen_formats.py\n")
+        return
+    OUTPUT.write_text(rendered, encoding="utf-8")
 
 
 if __name__ == "__main__":

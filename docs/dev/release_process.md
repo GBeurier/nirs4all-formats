@@ -17,7 +17,7 @@ per-surface publishers live in `release-crates.yml`, `release-npm.yml`,
 ## Single source of truth
 
 The canonical version is the **`[workspace.package] version` in the root
-`Cargo.toml`** (Cargo SemVer, currently `0.2.9`).
+`Cargo.toml`** (Cargo SemVer).
 `scripts/bump_version.sh` propagates it to every binding manifest, translating
 the spelling each ecosystem requires:
 
@@ -95,7 +95,7 @@ Run these before tagging or publishing anything:
    `bump_version.sh --bump X.Y.Z[-pre]`. Enforced in CI by `version-sync.yml`.
 2. **Green gate** — `cargo fmt --check`, `cargo clippy -D warnings`,
    `cargo test --workspace`, the conformance suite, and the Python/R/WASM
-   binding smokes (see `docs/STATUS.md` "Last Green Gate" and `CONTRIBUTING.md`).
+   binding smokes (see [release checks](../maintenance/quality_gates.md) and `CONTRIBUTING.md`).
 3. **C ABI sanity** — the generated `crates/nirs4all-formats-capi/include/nirs4all_formats.h`
    matches the current surface; bump `N4FMT_ABI_VERSION` only on an ABI change
    and update `docs/VERSIONING.md`.
@@ -104,8 +104,8 @@ Run these before tagging or publishing anything:
 
 1. `scripts/bump_version.sh --bump X.Y.Z` (rewrites the SoT + syncs every
    manifest), then run `scripts/bump_version.sh --check` to confirm.
-2. Update `docs/STATUS.md` "Last Green Gate" with the release tag.
-3. Verify the green gate locally.
+2. Verify the [release checks](../maintenance/quality_gates.md) on the candidate commit.
+3. Record executed checks, skips and inspected artifacts with the release evidence.
 4. Commit, then tag: `git tag vX.Y.Z && git push --tags`.
 5. CI builds wheels + sdist + C ABI archives + R tarball + source/SBOM bundle,
    then — **for a non-pre-release tag** — publishes to PyPI and cuts the GitHub
@@ -174,7 +174,7 @@ hard limit), so the complete package is the canonical default:
 | Package | Dir | Readers | Channel | Tarball |
 |---|---|---|---|---|
 | **`nirs4allformats`** (complete, default) | `bindings/r/nirs4allformats` | **every** reader incl. HDF5/netCDF, Parquet/Arrow, MATLAB — facade default `formats-all` | **R-universe** + GitHub Release (CRAN needs a >10 MB size exception) | ~13.3 MB |
-| **`nirs4allformats.lite`** (smaller) | `bindings/r/nirs4allformatslite` | full **minus Parquet/Arrow** — keeps HDF5/netCDF + MATLAB + every core reader; facade built `default-features = false, features = ["fmt-hdf5", "fmt-matlab"]` | **R-universe** + GitHub Release | ~10.7 MB |
+| **`nirs4allformats.lite`** (smaller) | `bindings/r/nirs4allformatslite` | HDF5/netCDF + MATLAB + core readers, excluding Parquet/Arrow and OpenSpecy RDS; facade built `default-features = false, features = ["fmt-hdf5", "fmt-matlab"]` | **R-universe** + GitHub Release | ~10.7 MB |
 
 Both packages' `./configure` strips the test-only `[dev-dependencies]` from the
 vendored facade manifest (a harmless ~4 MB saving). The lite build additionally
@@ -289,11 +289,8 @@ and imports only jsonlite.
 Maintainer: Grégory Beurier (CIRAD), gregory.beurier@cirad.fr.
 ```
 
-> **CRAN version note:** CRAN rejects SemVer pre-release suffixes
-> (`0.1.0-alpha.1`). While the project is pre-`0.1.0` the R spelling is the
-> development version `0.1.0.9000`, which is **R-universe / dev only and is NOT
-> submitted to CRAN**. The first CRAN-eligible R version is the plain `0.1.0`
-> cut by `scripts/bump_version.sh --bump 0.1.0`.
+> The R development-version conversion is defined by the manifest sync
+> script. CRAN submission is a separate maintainer action.
 
 > **CRAN feasibility verdict — measured sizes are above the 10 MB guideline.**
 > CRAN's real guidance is that source tarballs should, if possible, **not exceed

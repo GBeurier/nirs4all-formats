@@ -138,9 +138,7 @@ impl Reader for FossNsasDaReader {
         sidecars: &Arc<dyn SidecarResolver>,
         options: &ReadOptions,
     ) -> Result<Vec<SpectralRecord>> {
-        if options.has_reader_options() {
-            return Err(invalid("read options are unsupported"));
-        }
+        options.require_default(self.name())?;
         decode(
             self.name(),
             name,

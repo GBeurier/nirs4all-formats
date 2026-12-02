@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from nirs4all_formats import open_records, open_with_sidecars
@@ -14,7 +16,9 @@ def _read_fixture(*parts: str) -> Path:
     return REPO_ROOT.joinpath(*parts)
 
 
-def _records_match(from_bytes, from_path, label: str) -> None:
+def _records_match(
+    from_bytes: Sequence[Mapping[str, Any]], from_path: Sequence[Mapping[str, Any]], label: str
+) -> None:
     assert len(from_bytes) == len(from_path), f"{label}: record count"
     for a, b in zip(from_bytes, from_path):
         assert a["signal_type"] == b["signal_type"], f"{label}: signal_type"
@@ -39,8 +43,8 @@ def _records_match(from_bytes, from_path, label: str) -> None:
             ["synthetic_lib.hdr"],
         ),
         (
-            "samples/hyperspectral_cubes/92AV3C.lan",
-            ["92AV3C.spc", "92AV3GT.GIS"],
+            "samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan",
+            ["synthetic_aviris.spc", "92AV3GT.GIS"],
         ),
         ("samples/fgi/synthetic_fgi.xml", ["synthetic_fgi.h5"]),
         ("samples/matlab/synthetic_nirs_v73.mat", []),

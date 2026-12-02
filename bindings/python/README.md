@@ -33,9 +33,9 @@ rs = nio.open_recordset("spectrum.sed")
 rs.signal_names()
 
 # Modelling-ready projections (explicit; may be lossy)
-X, axis = rs.to_numpy(signal="reflectance")   # (X[n_samples, n_features], axis)
-df      = rs.to_pandas()                        # wide: metadata + x_<axis> columns
-bunch   = rs.to_sklearn(signal="reflectance", target="protein")
+X, axis = rs.to_numpy(signal="reflectance")  # (X[n_samples, n_features], axis)
+df = rs.to_pandas()  # wide: metadata + x_<axis> columns
+bunch = rs.to_sklearn(signal="reflectance", target="protein")
 ```
 
 ## API at a glance

@@ -21,8 +21,12 @@ def main():
         for name in ("Cargo.toml", "UPSTREAM-Cargo.toml", "UPSTREAM-VCS.json", "README.md", "PROVENANCE.json", "LICENSE-MIT", "LICENSE-APACHE"):
             shutil.copyfile(source / name, target / name)
         shutil.copytree(source / "src", target / "src", dirs_exist_ok=True)
-    shutil.copyfile(root / "THIRD_PARTY_NOTICES.md", package / "THIRD_PARTY_NOTICES.md")
-    manifest["files"] = list(dict.fromkeys([*manifest["files"], "reader-backports", "THIRD_PARTY_NOTICES.md"]))
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copyfile(root / name, package / name)
+    shutil.copytree(root / "LICENSES", package / "LICENSES", dirs_exist_ok=True)
+    manifest["files"] = list(dict.fromkeys([
+        *manifest["files"], "reader-backports", "LICENSE", "LICENSES", "THIRD_PARTY_NOTICES.md",
+    ]))
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
 

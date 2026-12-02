@@ -10,22 +10,21 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::Engine;
 use nirs4all_formats::{
-    builtin_probes, export_targets, open_bytes_with_options, open_path_with_options,
-    plan_conversion, probe_path, reader_catalog, write_records, AppliedConversion, CubeMask,
-    CubeWindow, Error, FormatProbe, PlanOptions, ReadOptions, SpectralRecord, WriteError,
-    WriteOptions, WriteOutput,
+    export_targets, open_bytes_with_options, open_path_with_options, plan_conversion, probe_bytes,
+    probe_path, reader_catalog, write_records, AppliedConversion, Error, PlanOptions, ReadOptions,
+    SpectralRecord, WriteError, WriteOptions, WriteOutput,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// ABI version of the C surface, independent from the crate semver.
 ///
 /// `0.2.0` adds the JSON read, export, convert and conversion-planning entry
 /// points to the `0.1.0` scaffold; every `0.1.0` symbol is unchanged.
-pub const N4FMT_ABI_VERSION: &str = "0.2.0";
+pub const N4FMT_ABI_VERSION: &str = "0.3.0";
 
 /// Status code returned by the fallible entry points.
 #[allow(non_camel_case_types)]
@@ -48,6 +47,10 @@ pub const N4FMT_STATUS_INVALID_DATA: n4fmt_status_t = 5;
 pub const N4FMT_STATUS_UNKNOWN_TARGET: n4fmt_status_t = 6;
 /// The records or options cannot be represented in the target.
 pub const N4FMT_STATUS_EXPORT_REFUSED: n4fmt_status_t = 7;
+/// The detected reader cannot apply these read options.
+pub const N4FMT_STATUS_UNSUPPORTED_OPTIONS: n4fmt_status_t = 8;
+/// The input has no unambiguous interpretation.
+pub const N4FMT_STATUS_AMBIGUOUS_FORMAT: n4fmt_status_t = 9;
 /// A panic was caught inside the library; this is a bug.
 pub const N4FMT_STATUS_INTERNAL: n4fmt_status_t = 99;
 
@@ -134,9 +137,7 @@ pub unsafe extern "C" fn n4fmt_probe_bytes(
     run(out_json, out_error, || {
         let name = required_str(name, "name")?;
         let bytes = byte_slice(bytes, len)?;
-        let mut probes = builtin_probes(&bytes[..bytes.len().min(8192)], Path::new(name));
-        sort_probes(&mut probes);
-        to_json(&probes)
+        to_json(&probe_bytes(name, bytes))
     })
 }
 
@@ -168,8 +169,11 @@ pub unsafe extern "C" fn n4fmt_open_path(
 /// Read an in-memory file and return its records as a JSON array.
 ///
 /// `name` is the file name, used for sniffing and provenance. Options are
-/// those of [`n4fmt_open_path`]. Formats that need a companion file fail with
-/// [`N4FMT_STATUS_UNSUPPORTED_SIDECAR`]; read them with [`n4fmt_open_path`].
+/// those of [`n4fmt_open_path`]. Use [`n4fmt_open_path`] to read formats that
+/// need companions. An identified format may report
+/// [`N4FMT_STATUS_UNSUPPORTED_SIDECAR`] when a companion is needed. When a
+/// companion is needed to identify the format, the status can instead be
+/// [`N4FMT_STATUS_UNSUPPORTED_FORMAT`].
 ///
 /// # Safety
 ///
@@ -344,9 +348,9 @@ fn invalid(message: impl Into<String>) -> Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let status = match &error {
-            Error::UnsupportedFormat { .. } | Error::AmbiguousFormat { .. } => {
-                N4FMT_STATUS_UNSUPPORTED_FORMAT
-            }
+            Error::UnsupportedFormat { .. } => N4FMT_STATUS_UNSUPPORTED_FORMAT,
+            Error::AmbiguousFormat { .. } => N4FMT_STATUS_AMBIGUOUS_FORMAT,
+            Error::UnsupportedOptions { .. } => N4FMT_STATUS_UNSUPPORTED_OPTIONS,
             Error::Io { .. } => N4FMT_STATUS_IO,
             Error::UnsupportedSidecar { .. } => N4FMT_STATUS_UNSUPPORTED_SIDECAR,
             Error::InvalidRecord(_) | Error::Json(_) => N4FMT_STATUS_INVALID_DATA,
@@ -361,6 +365,7 @@ impl From<Error> for Failure {
 impl From<WriteError> for Failure {
     fn from(error: WriteError) -> Self {
         let status = match &error {
+            WriteError::InvalidRecord(_) => N4FMT_STATUS_INVALID_DATA,
             WriteError::UnknownTarget(_) => N4FMT_STATUS_UNKNOWN_TARGET,
             WriteError::Refused(_) => N4FMT_STATUS_EXPORT_REFUSED,
             WriteError::Io { .. } => N4FMT_STATUS_IO,
@@ -459,14 +464,6 @@ fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String, Failure> {
     })
 }
 
-fn sort_probes(probes: &mut [FormatProbe]) {
-    probes.sort_by(|a, b| {
-        b.confidence
-            .cmp(&a.confidence)
-            .then(a.format.cmp(&b.format))
-    });
-}
-
 fn parse_object(text: Option<&str>) -> Result<serde_json::Map<String, serde_json::Value>, Failure> {
     let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
         return Ok(serde_json::Map::new());
@@ -488,40 +485,9 @@ fn write_options(text: Option<&str>) -> Result<WriteOptions, Failure> {
         .map_err(|error| invalid(format!("options_json: {error}")))
 }
 
-/// Read options accepted as JSON, mirroring the Python keyword arguments.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ReadOptionsJson {
-    single_record: bool,
-    rows: Option<(usize, Option<usize>)>,
-    cols: Option<(usize, Option<usize>)>,
-    pixels: Option<Vec<(usize, usize)>>,
-}
-
 fn read_options(text: Option<&str>) -> Result<ReadOptions, Failure> {
-    let parsed: ReadOptionsJson =
-        serde_json::from_value(serde_json::Value::Object(parse_object(text)?))
-            .map_err(|error| invalid(format!("options_json: {error}")))?;
-    let has_window = parsed.rows.is_some() || parsed.cols.is_some();
-    let mut options = match parsed.pixels {
-        Some(_) if has_window => {
-            return Err(invalid(
-                "options_json: rows/cols cannot be combined with pixels",
-            ))
-        }
-        Some(pixels) => ReadOptions::default().with_cube_mask(CubeMask::new(pixels)),
-        None if has_window => {
-            let (row_start, row_end) = parsed.rows.unwrap_or((0, None));
-            let (col_start, col_end) = parsed.cols.unwrap_or((0, None));
-            ReadOptions::default()
-                .with_cube_window(CubeWindow::new(row_start, row_end, col_start, col_end))
-        }
-        None => ReadOptions::default(),
-    };
-    if parsed.single_record {
-        options = options.single_record();
-    }
-    Ok(options)
+    serde_json::from_value(serde_json::Value::Object(parse_object(text)?))
+        .map_err(|error| invalid(format!("options_json: {error}")))
 }
 
 #[derive(Serialize)]
@@ -571,6 +537,7 @@ struct SavedOutput<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::ptr;
 
     fn sample(relative: &str) -> PathBuf {
@@ -611,7 +578,7 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(take(n4fmt_abi_version()), "0.2.0");
+        assert_eq!(take(n4fmt_abi_version()), "0.3.0");
         assert_eq!(take(n4fmt_library_version()), env!("CARGO_PKG_VERSION"));
     }
 
@@ -836,6 +803,37 @@ mod tests {
             n4fmt_write_records(not_records.as_ptr(), target.as_ptr(), ptr::null(), o, e)
         });
         assert_eq!(status, N4FMT_STATUS_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn rejects_inconsistent_record_shape_before_plan_or_write() {
+        let path = cstring(
+            sample("samples/matlab/synthetic_nirs_v5.mat")
+                .to_str()
+                .unwrap(),
+        );
+        let (status, json) =
+            call(|o, e| unsafe { n4fmt_open_path(path.as_ptr(), ptr::null(), o, e) });
+        assert_eq!(status, N4FMT_STATUS_OK, "{json}");
+        let mut records: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let signals = records[0]["signals"].as_object_mut().unwrap();
+        let (_, signal) = signals.iter_mut().next().unwrap();
+        signal["shape"] = serde_json::json!([1]);
+        let records = cstring(&serde_json::json!([records[0]]).to_string());
+        let target = cstring("records-json");
+
+        let (status, message) = call(|o, e| unsafe {
+            n4fmt_plan_conversion(records.as_ptr(), target.as_ptr(), ptr::null(), o, e)
+        });
+        assert_eq!(status, N4FMT_STATUS_INVALID_DATA, "{message}");
+        assert!(message.contains("record 1: signal"), "{message}");
+        assert!(message.contains("shape product"), "{message}");
+
+        let (status, write_message) = call(|o, e| unsafe {
+            n4fmt_write_records(records.as_ptr(), target.as_ptr(), ptr::null(), o, e)
+        });
+        assert_eq!(status, N4FMT_STATUS_INVALID_DATA, "{write_message}");
+        assert_eq!(write_message, message);
     }
 
     #[test]

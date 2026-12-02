@@ -176,6 +176,7 @@ pub fn plan_conversion(
     if records.is_empty() {
         return Err(refused("no records to convert"));
     }
+    SpectralRecord::validate_all(records).map_err(WriteError::InvalidRecord)?;
     let (format, requirements, profile) = match target {
         None => (None, None, None),
         Some(target) => {

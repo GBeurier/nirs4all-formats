@@ -1,8 +1,7 @@
-# Sample fixtures for `nirs_loader`
+# Sample fixtures for nirs4all-formats
 
-This directory holds at least one representative file per format listed in
-[`docs/FORMATS.md`](../docs/FORMATS.md), used as ingestion fixtures for the
-parsers and as regression test data.
+The public test corpus is organized by format. See the [format catalogue](../docs/SUPPORTED_FORMATS.md)
+for reader scope and known gaps.
 
 ## Provenance and licensing
 
@@ -49,8 +48,6 @@ Every sample is either:
    - [`pymzml/pymzML`](https://github.com/pymzml/pymzML) — mzML (**MIT**).
    - [`PyMassSpec/PyMassSpec`](https://github.com/PyMassSpec/PyMassSpec) —
      ANDI MS `.cdf` (**GPLv2** — data only, no reader code vendored).
-   - [`spectralpython/sample-data`](https://github.com/spectralpython/sample-data) —
-     AVIRIS 92AV3C hyperspectral cube (academic use, no SPDX in repo).
    - [`Benchling-Open-Source/allotropy`](https://github.com/Benchling-Open-Source/allotropy) —
      Allotrope **ASM** JSON instances (**MIT**).
    - [`FAIRmat-NFDI/pynxtools-raman`](https://github.com/FAIRmat-NFDI/pynxtools-raman) —
@@ -179,74 +176,19 @@ current local validation set includes the EHU Indian Pines MATLAB v5 cube and
 ground-truth sidecar, which are exercised by a Rust test that skips when the
 local files are absent.
 
-## Known gaps (no permissively-licensed fixture exists)
-
-Tracked here for honesty — none of these have a real open sample I could
-verify; they all carry a synthetic placeholder for shape testing.
-
-| Format | Why not found | Mitigation |
-|---|---|---|
-| ASD `.ILL` / `.REF` / `.RAW` companion files | Vendor SDK distribution only; SPECCHIO has partial support behind login. | Reverse-engineer from the SDK once a real workflow needs them; otherwise route to "vendor SDK only" with a clear error. |
-| Foss NIRSystems / WinISI `.NIR` / `.DA` / `.cal` / `.eqa` native | Pure-binary vendor format; no open reader exists. | Ingest WinISI / DA1650 / DS2500 / DS3 text exports only. Real Foss XDS / NIRSYSTEM-5000 CSV exports now ship in `foss_winisi/` (sensAIfood Cordoba, CC-BY-4.0). |
-| Metrohm Vision Air native (`.viscv`, project DB) | Closed; only the CSV export workflow is public. | Synthetic Vision Air CSV in `metrohm/`. |
-| Microtops `.TXT` real samples (legacy ASCII export) | AERONET hosts ASCII data behind login; no GitHub mirror found. | The real MAN NetCDF re-export from PANGAEA now ships in `microtops/` and exercises the same AOD payload. |
-| PP Systems UniSpec `.SPT` / `.SPU` real | No GitHub fixture found. | Synthetic in `pp_systems/`. |
-| Shimadzu UVProbe native `.spc` (different from Galactic) | Proprietary; experimental readers only. | Synthetic ASCII export in `shimadzu/`. |
-| VIAVI MicroNIR `.pri` project | Customer-only. | Real CSV/XLSX exports now ship in `viavi_micronir/` (UvA forensic Figshare); native `.pri` remains unavailable. |
-| Si-Ware NeoSpectra Scanner CSV (real) | Customer-only. | Real OSSL Woodwell+KSSL and UvA forensic exports now ship in `siware_neospectra/` (CC-BY-4.0). |
-| Spectro Inc. SiWare API JSON / CSV (real) | Cloud API behind credentials. | Synthetic JSON and CSV in `siware_api/`, both golden-backed. |
-| MFR Sun Photometer real `.OUT` | AERONET-archived behind login. | Synthetic in `mfr/`. |
-| Perten DA / Inframatic real CSV | No GitHub fixture found. | Synthetic in `perten/`. |
-| MODTRAN5 albedo `.dat` real | Distributed with MODTRAN license. | Synthetic in `modtran/`. |
-| FGI HDF5 + XML real | Schema is FGI-owned; no public fixture. | Synthetic in `fgi/`. |
-| Allotrope ADF `.adf` | Local-only `adfsee` sample now validates HDF5 ADF data-cube detection and numeric measure extraction; pharma vendor ADFs and RDF semantics remain unresolved. | Keep local until redistribution terms and SDK conformance are clear. |
-| Perkin Elmer `.fsm` (imaging) | Real fixture exists (50 MB in `specio`) but **explicitly out of scope for v1** per FORMATS.md. | Skip. |
-| Hyperspectral imaging cubes (Specim/HySpex/Headwall/AVIRIS-NG/NEON AOP) | Broad imaging workflows remain partial per FORMATS.md §4. | Small ENVI Standard cube and AVIRIS 92AV3C ERDAS LAN are parsed as point spectra; large vendor/HDF5 scenes still need ROI extraction. |
-| Remaining Raman / UV-Vis look-alikes | Adjacent to NIRS; accepted when sample-backed and useful for dispatch/conformance. Renishaw WDF, Horiba LabSpec (now including a real `.l6m` binary), TriVista TVF, DigitalSurf, Hamamatsu IMG and **WiTec `.wip`** (Zenodo 7907659, ODbL v1.0) all have fixtures and experimental readers. | Use committed adjacent fixtures for reader tests; remaining vendor-locked binaries (e.g. Horiba `.l6s` calibration files) still wait on redistributable samples. |
-
-**Gaps that are not blockers**: every truly proprietary format above already
-has the *vendor's documented text/CSV export* as the v1 path (FORMATS.md
-explicitly captures this), so the parser will work as soon as the
-synthetic-shape fixture is replaced with one real export from a user. The
-ASD `.ILL/.REF/.RAW` calibration triplet is the only purely-binary gap with
-no documented text fallback.
-
-## Mapping to `docs/FORMATS.md`
-
-| FORMATS.md section | Where it lands here |
-|---|---|
-| §1 Field / portable spectroradiometers | `asd/`, `avantes/`, `bruker_dpt/`, `bruker_opus/`, `envi_sli/`, `fgi/`, `excel/`, `microtops/`, `ocean_optics/`, `pp_systems/`, `spectral_evolution/`, `svc_ger/`, `modtran/`, `csv_tsv/`, `specpr/` |
-| §2 Benchtop / industrial / FT-NIR | `bruker_opus/`, `galactic_spc/`, `nicolet_omnic/`, `perkin_elmer/`, `foss_winisi/`, `metrohm/`, `buchi_nircal/`, `avantes/`, `jasco/`, `shimadzu/`, `viavi_micronir/`, `siware_neospectra/` |
-| §3 Standardized / vendor-neutral | `jcamp_dx/`, `netcdf/`, `animl/`, `csv_tsv/`, `parquet/`, `hdf5/` |
-| §4 Hyperspectral imaging (partial) | `envi_sli/cubescope-mini-cube.{hdr,img}`, `hyperspectral_cubes/92AV3C.{lan,spc}`, `hyperspectral_cubes/92AV3GT.GIS` |
-| §5 Adjacent useful formats | `matlab/`, `numpy/`, `excel/` |
-
 ## Maintenance
 
-When adding a new sample:
+Before adding a fixture, verify redistribution rights and place it in the
+matching subdirectory. Document the source URL or generation script, license
+or written permission, SHA-256, expected format and parser or reference-reader
+notes. Record any redaction and confirm the fixture is appropriate to publish.
+Keep private, restricted and large originals in the local corpus outside public
+release assets. Keep small synthetic fixtures alongside real examples when
+they exercise different cases. Update the inventory and the format catalogue
+when the new evidence changes coverage.
 
-1. Place it in the matching subdirectory (create one if a new format family
-   appears in `FORMATS.md`).
-2. Update the subdirectory's `README.md` with file size, source URL, license,
-   and any parser hints.
-3. Update the inventory table above (status, file count, sources).
-4. If the source is not permissively licensed, get explicit written
-   permission and document it in the per-format README.
-
-If you regenerate the synthetic fixtures, run `scripts/gen_synthetic.py`
-(deterministic — `np.random.seed(42)`). Output is committed; the script is
-documentation for *how* the fixtures were built, not a runtime dependency.
-
-## What to do when a real sample is later found
-
-Many "synthetic-only" directories above are placeholders for formats that
-**do** have real binary samples behind vendor SDKs or in non-public datasets.
-When a real fixture is obtained:
-
-1. Verify the license / redistribution terms first.
-2. Add the real file alongside the synthetic; keep both — the synthetic is
-   still a useful "minimal shape" reference for unit tests.
-3. Update the directory status from ⚪ to ✅ in the inventory above.
+For deterministic synthetic files, use the matching `scripts/gen_*.py` recipe.
+The scripts are fixture provenance and development tools.
 
 ## Disambiguation reminders
 
@@ -261,5 +203,4 @@ by extension alone. The parser should sniff the magic bytes / header first:
 - `.nc` / `.cdf` — NIRS NetCDF export vs. ANDI MS vs. climate data (`netcdf/`).
 - `.0`, `.0000`, `.001` — Bruker OPUS naming (`bruker_opus/`), but some ASD files also use sequential `.NNN` extensions (see `asd/3L9257.000`).
 
-These collisions are why §7 of `FORMATS.md` mandates magic-byte sniffing
-first; extension is only a tie-breaker.
+The [API matrix](../docs/API_MATRIX.md) describes how the registry ranks content and filename evidence.

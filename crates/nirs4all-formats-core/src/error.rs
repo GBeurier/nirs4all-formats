@@ -12,6 +12,9 @@ pub enum Error {
         candidates: Vec<String>,
     },
 
+    #[error("{reader} does not support read options")]
+    UnsupportedOptions { reader: String },
+
     #[error("invalid spectral record: {0}")]
     InvalidRecord(String),
 
@@ -27,6 +30,20 @@ pub enum Error {
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    /// Stable machine-readable category shared with the Python and WASM read APIs.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedFormat { .. } => "unsupported_format",
+            Self::AmbiguousFormat { .. } => "ambiguous_format",
+            Self::UnsupportedOptions { .. } => "unsupported_options",
+            Self::InvalidRecord(_) | Self::Json(_) => "invalid_data",
+            Self::Io { .. } => "io",
+            Self::UnsupportedSidecar { .. } => "unsupported_sidecar",
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

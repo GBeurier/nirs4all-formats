@@ -2,7 +2,7 @@
 # Generate a SELF-CONTAINED src/rust/ tree for the nirs4allformats R package
 # (the DEFAULT / COMPLETE reader build — every reader incl. HDF5/netCDF,
 # Parquet/Arrow and MATLAB). The smaller sibling nirs4allformats.lite
-# (bindings/r/nirs4allformatslite) drops only the Parquet/Arrow reader.
+# (bindings/r/nirs4allformatslite) omits Parquet/Arrow and OpenSpecy RDS.
 #
 # The package is an extendr (Rust) binding. Its src/rust/Cargo.toml reaches the
 # workspace core crates via RELATIVE paths `../../../../../crates/...`, which
@@ -127,8 +127,8 @@ mv "$VENDORED/nirs4all-formats/Cargo.toml.tmp" "$VENDORED/nirs4all-formats/Cargo
 #     `rustix`/`linux-raw-sys`/`windows-sys`) that the R package never compiles
 #     (R never runs the crate's `cargo test`). Removing it is a harmless ~4 MB
 #     saving with no effect on the build. This mirrors the dev-dep strip the lite
-#     sibling (nirs4allformats.lite) also applies; the lite additionally drops the
-#     Parquet optional readers.
+#     sibling (nirs4allformats.lite) also applies; the lite also trims the
+#     optional Parquet dependencies.
 if command -v python3 >/dev/null 2>&1; then
     echo "nirs4allformats configure: FULL — stripping test-only dev-dependencies from the vendored facade manifest (keeping every reader)"
     for m in "$VENDORED"/*/Cargo.toml; do
@@ -234,7 +234,7 @@ extendr-api = { version = "0.9", default-features = false }
 # reader (HDF5/netCDF, Parquet/Arrow, MATLAB). This is the canonical package
 # `nirs4allformats`. The smaller sibling `nirs4allformats.lite` sets
 # `default-features = false, features = ["fmt-hdf5", "fmt-matlab"]` here, which
-# drops ONLY the Parquet/Arrow reader.
+# omits Parquet/Arrow and OpenSpecy RDS.
 nirs4all-formats = { path = "vendored/nirs4all-formats" }
 nirs4all-formats-core = { path = "vendored/nirs4all-formats-core" }
 serde = { version = "1.0", features = ["derive"] }

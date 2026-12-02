@@ -16,6 +16,13 @@
 #' @param path Character scalar. Path to the input file. It is resolved with
 #'   [normalizePath()] (`mustWork = TRUE`), so the file must exist.
 #'
+#' @param rows,cols Optional zero-based, half-open cube windows `c(start, end)`.
+#'   A missing end (`NA`) selects through the final row or column.
+#' @param pixels Optional two-column matrix of zero-based `(row, col)` indices.
+#'   Input order and duplicates are preserved. Incompatible with `rows` or `cols`.
+#' @param single_record Return a rectangular cube selection as one record with
+#'   dimensions `row`, `col` and `x`. Incompatible with `pixels`.
+#'
 #' @return A list of records. Each record is a named list mirroring the Rust
 #'   `SpectralRecord`:
 #'   \describe{
@@ -44,8 +51,10 @@
 #'   [nirs4allformats_probe_path()] to inspect candidate readers,
 #'   [nirs4allformats_walk_path()] to scan a directory.
 #' @export
-nirs4allformats_open_records <- function(path) {
-  payload <- nirs4allformats_run_reader(path)
+nirs4allformats_open_records <- function(path, rows = NULL, cols = NULL,
+                                         pixels = NULL, single_record = FALSE) {
+  options <- nirs4allformats_read_options(rows, cols, pixels, single_record)
+  payload <- nirs4allformats_run_reader(path, options)
   records <- jsonlite::fromJSON(payload, simplifyVector = FALSE)
   if (!is.list(records)) {
     stop("Rust reader returned a non-list JSON payload", call. = FALSE)
@@ -323,19 +332,78 @@ nirs4allformats_as_tibble <- function(dataset) {
   tibble::as_tibble(as.data.frame(dataset))
 }
 
-nirs4allformats_run_reader <- function(path) {
+nirs4allformats_read_options <- function(rows, cols, pixels, single_record) {
+  valid_indices <- function(indices) {
+    (is.integer(indices) || is.double(indices)) &&
+      all(is.finite(indices) & indices >= 0 & indices <= .Machine$integer.max &
+            indices == floor(indices))
+  }
+  window <- function(value, label) {
+    if (is.null(value)) {
+      return(NULL)
+    }
+    if (length(value) != 2L || !is.null(dim(value)) ||
+        !valid_indices(value[1L]) ||
+        !(is.na(value[2L]) && !is.nan(value[2L]) || valid_indices(value[2L]))) {
+      stop(label, " must contain two non-negative integer indices, with NA allowed for the end",
+           call. = FALSE)
+    }
+    as.integer(value)
+  }
+  if (!is.logical(single_record) || length(single_record) != 1L ||
+      is.na(single_record) || !is.null(dim(single_record))) {
+    stop("single_record must be TRUE or FALSE", call. = FALSE)
+  }
+  if (!is.null(pixels)) {
+    if (!is.matrix(pixels) || ncol(pixels) != 2L || nrow(pixels) == 0L ||
+        !valid_indices(pixels)) {
+      stop("pixels must be a non-empty two-column matrix of non-negative integer indices",
+           call. = FALSE)
+    }
+    if (!is.null(rows) || !is.null(cols)) {
+      stop("rows/cols cannot be combined with pixels", call. = FALSE)
+    }
+    if (single_record) {
+      stop("a sparse pixel mask is incompatible with single-record cube layout", call. = FALSE)
+    }
+    storage.mode(pixels) <- "integer"
+  }
+  list(rows = window(rows, "rows"), cols = window(cols, "cols"), pixels = pixels,
+       single_record = single_record)
+}
+
+nirs4allformats_read_options_json <- function(options) {
+  fields <- options[!vapply(options, is.null, logical(1))]
+  as.character(jsonlite::toJSON(fields, auto_unbox = TRUE, na = "null"))
+}
+
+nirs4allformats_run_reader <- function(path, options) {
   resolved <- normalizePath(path, mustWork = TRUE)
   payload <- nirs4allformats_native_call(
-    "nirs4allformats_native_read",
-    resolved,
-    NULL,
-    NULL,
-    NULL
+    "nirs4allformats_native_read", resolved, nirs4allformats_read_options_json(options)
   )
   if (!is.null(payload)) {
     return(payload)
   }
-  nirs4allformats_run_cli(c("read-json", resolved))
+
+  args <- c("read-json", resolved)
+  for (dimension in c("rows", "cols")) {
+    bounds <- options[[dimension]]
+    if (!is.null(bounds)) {
+      end <- if (is.na(bounds[2L])) "" else bounds[2L]
+      args <- c(args, paste0("--", dimension), paste0(bounds[1L], ":", end))
+    }
+  }
+  if (!is.null(options$pixels)) {
+    pixels_file <- tempfile("nirs4allformats-pixels-")
+    on.exit(unlink(pixels_file), add = TRUE)
+    writeLines(paste(options$pixels[, 1L], options$pixels[, 2L], sep = ","), pixels_file)
+    args <- c(args, "--pixels-file", pixels_file)
+  }
+  if (options$single_record) {
+    args <- c(args, "--single-record")
+  }
+  nirs4allformats_run_cli(args)
 }
 
 #' Probe a file for candidate readers
@@ -382,7 +450,8 @@ nirs4allformats_probe_path <- function(path) {
 #' third-party software. A preset names a format the software documents as
 #' importable; `tested` tells whether an import of our files was verified.
 #'
-#' @return A list with elements `formats` and `software`.
+#' @return A list with elements `formats`, `software` and `requirements` (the
+#'   signal types, axis units, grids and limits each format accepts).
 #'
 #' @examples
 #' \dontrun{
@@ -422,8 +491,9 @@ nirs4allformats_export_targets <- function() {
 #' @param overwrite Replace existing files. When `FALSE`, nothing is written if
 #'   any produced file already exists.
 #'
-#' @return A list with `format`, `files` (a character vector of paths) and
-#'   `losses` (a list of declared losses).
+#' @return A list with `format`, `files` (a character vector of paths),
+#'   `losses` (a list of declared losses) and `conversions` (the steps listed
+#'   under the record metadata key `conversions`).
 #'
 #' @examples
 #' \dontrun{
@@ -482,12 +552,20 @@ nirs4allformats_require_native <- function(operation) {
 #' native extendr static library; it is unavailable through the CLI fallback and
 #' raises an error when the native library is absent.
 #'
-#' Formats that need companion files (sidecars) are rejected here; use
-#' [nirs4allformats_open_with_sidecars()] for those.
+#' Use [nirs4allformats_open_with_sidecars()] for formats that require
+#' companion files. For ENVI binary inputs the header also identifies the
+#' format.
 #'
 #' @param name Character scalar. Logical file name (with extension) used for
 #'   format sniffing and recorded in provenance, e.g. `"spectrum.dx"`.
 #' @param bytes A `raw` vector containing the file contents.
+#'
+#' @param rows,cols Optional zero-based, half-open cube windows `c(start, end)`.
+#'   A missing end (`NA`) selects through the final row or column.
+#' @param pixels Optional two-column matrix of zero-based `(row, col)` indices.
+#'   Input order and duplicates are preserved. Incompatible with `rows` or `cols`.
+#' @param single_record Return a rectangular cube selection as one record with
+#'   dimensions `row`, `col` and `x`. Incompatible with `pixels`.
 #'
 #' @return A list of records, identical in shape to [nirs4allformats_open_records()].
 #'
@@ -501,7 +579,8 @@ nirs4allformats_require_native <- function(operation) {
 #' @seealso [nirs4allformats_open_with_sidecars()], [nirs4allformats_open_records()],
 #'   [nirs4allformats_native_available()].
 #' @export
-nirs4allformats_open_bytes <- function(name, bytes) {
+nirs4allformats_open_bytes <- function(name, bytes, rows = NULL, cols = NULL,
+                                       pixels = NULL, single_record = FALSE) {
   if (!nirs4allformats_native_available()) {
     stop(
       "open_bytes requires the native extendr static library. Reinstall the ",
@@ -512,13 +591,10 @@ nirs4allformats_open_bytes <- function(name, bytes) {
   if (!is.raw(bytes)) {
     stop("bytes must be a raw vector", call. = FALSE)
   }
+  options <- nirs4allformats_read_options(rows, cols, pixels, single_record)
   payload <- nirs4allformats_native_call(
-    "nirs4allformats_native_read_bytes",
-    as.character(name),
-    bytes,
-    NULL,
-    NULL,
-    NULL
+    "nirs4allformats_native_read_bytes", as.character(name), bytes,
+    nirs4allformats_read_options_json(options)
   )
   jsonlite::fromJSON(payload, simplifyVector = FALSE)
 }
@@ -543,6 +619,13 @@ nirs4allformats_open_bytes <- function(name, bytes) {
 #'   path relative to the primary file (e.g. `"cube.hdr"`); each value is that
 #'   file's bytes. Defaults to an empty list.
 #'
+#' @param rows,cols Optional zero-based, half-open cube windows `c(start, end)`.
+#'   A missing end (`NA`) selects through the final row or column.
+#' @param pixels Optional two-column matrix of zero-based `(row, col)` indices.
+#'   Input order and duplicates are preserved. Incompatible with `rows` or `cols`.
+#' @param single_record Return a rectangular cube selection as one record with
+#'   dimensions `row`, `col` and `x`. Incompatible with `pixels`.
+#'
 #' @return A list of records, identical in shape to [nirs4allformats_open_records()].
 #'
 #' @examples
@@ -558,7 +641,9 @@ nirs4allformats_open_bytes <- function(name, bytes) {
 #' @seealso [nirs4allformats_open_bytes()], [nirs4allformats_open_records()],
 #'   [nirs4allformats_native_available()].
 #' @export
-nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list()) {
+nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list(),
+                                               rows = NULL, cols = NULL, pixels = NULL,
+                                               single_record = FALSE) {
   if (!nirs4allformats_native_available()) {
     stop(
       "open_with_sidecars requires the native extendr static library. ",
@@ -569,7 +654,7 @@ nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list()) {
   if (!is.raw(bytes)) {
     stop("bytes must be a raw vector", call. = FALSE)
   }
-  if (!is.list(sidecars) || is.null(names(sidecars))) {
+  if (!is.list(sidecars) || (length(sidecars) > 0L && is.null(names(sidecars)))) {
     stop("sidecars must be a named list of raw vectors", call. = FALSE)
   }
   for (key in names(sidecars)) {
@@ -577,14 +662,10 @@ nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list()) {
       stop(sprintf("sidecar '%s' must be a raw vector", key), call. = FALSE)
     }
   }
+  options <- nirs4allformats_read_options(rows, cols, pixels, single_record)
   payload <- nirs4allformats_native_call(
-    "nirs4allformats_native_read_with_sidecars",
-    as.character(name),
-    bytes,
-    sidecars,
-    NULL,
-    NULL,
-    NULL
+    "nirs4allformats_native_read_with_sidecars", as.character(name), bytes, sidecars,
+    nirs4allformats_read_options_json(options)
   )
   jsonlite::fromJSON(payload, simplifyVector = FALSE)
 }
@@ -672,7 +753,7 @@ nirs4allformats_run_cli <- function(args) {
   on.exit(unlink(c(stdout, stderr)), add = TRUE)
   status <- system2(
     command[[1]],
-    c(command[-1], args),
+    shQuote(c(command[-1], args)),
     stdout = stdout,
     stderr = stderr
   )
@@ -713,7 +794,7 @@ nirs4allformats_repo_root <- function() {
   starts <- unique(c(
     Sys.getenv("NIRS4ALL_FORMATS_REPO", unset = ""),
     getwd(),
-    system.file(package = "nirs4allformats.lite")
+    system.file(package = nirs4allformats_package_name)
   ))
   starts <- starts[nzchar(starts)]
   for (start in starts) {

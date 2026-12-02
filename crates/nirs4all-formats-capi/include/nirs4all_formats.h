@@ -50,6 +50,12 @@ typedef int32_t n4fmt_status_t;
 // The records or options cannot be represented in the target.
 #define N4FMT_STATUS_EXPORT_REFUSED 7
 
+// The detected reader cannot apply these read options.
+#define N4FMT_STATUS_UNSUPPORTED_OPTIONS 8
+
+// The input has no unambiguous interpretation.
+#define N4FMT_STATUS_AMBIGUOUS_FORMAT 9
+
 // A panic was caught inside the library; this is a bug.
 #define N4FMT_STATUS_INTERNAL 99
 
@@ -139,8 +145,11 @@ n4fmt_status_t n4fmt_open_path(const char *path,
 // Read an in-memory file and return its records as a JSON array.
 //
 // `name` is the file name, used for sniffing and provenance. Options are
-// those of [`n4fmt_open_path`]. Formats that need a companion file fail with
-// [`N4FMT_STATUS_UNSUPPORTED_SIDECAR`]; read them with [`n4fmt_open_path`].
+// those of [`n4fmt_open_path`]. Use [`n4fmt_open_path`] to read formats that
+// need companions. An identified format may report
+// [`N4FMT_STATUS_UNSUPPORTED_SIDECAR`] when a companion is needed. When a
+// companion is needed to identify the format, the status can instead be
+// [`N4FMT_STATUS_UNSUPPORTED_FORMAT`].
 //
 // # Safety
 //

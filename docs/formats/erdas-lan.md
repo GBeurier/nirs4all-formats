@@ -76,12 +76,12 @@ The Indian Pines cube is commonly read with Spectral Python (`spectral`),
 
 ## Samples & validation
 
-Fixtures live under `samples/hyperspectral_cubes/`: `92AV3C.lan` (21,025 pixel
-records, 220-point `nm` axis), `92AV3C.spc` (axis calibration), and `92AV3GT.GIS`
-(per-pixel `land_cover_class`). The semantic test validates a `rows=10:12`,
-`cols=20:22` ROI against the full 21,025-record expansion and a sparse mask
-`[(0,0), (72,36), (144,144), (10,20)]` for caller-ordered selection, plus the
-refusal paths for empty and out-of-bounds masks. ERDAS LAN is sidecar-bearing:
-`open_path` reads the `.lan` plus both sidecars from disk, `open_with_sidecars`
-serves them from memory, and `open_bytes` returns `Error::UnsupportedSidecar`
-because the `.spc` axis is mandatory.
+The public fixture is the independently generated
+[`synthetic_aviris` LAN/SPC/GIS scene](https://github.com/GBeurier/nirs4all-formats/blob/main/samples/hyperspectral_cubes/README.md).
+The semantic tests check 21,025 pixel spectra, native axis order, nonzero ROIs,
+caller-ordered sparse selection, pixel/cube equivalence and GIS label alignment.
+The GIS header must declare a single band and matching spatial dimensions.
+See the [hyperspectral record profile](../DATA_MODEL.md#hyperspectral-record-profile)
+for the alignment and provenance contract. `open_path` reads the sidecars from
+disk, `open_with_sidecars` takes them from its resolver, and `open_bytes`
+returns `Error::UnsupportedSidecar` because the SPC axis is mandatory.

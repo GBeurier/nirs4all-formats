@@ -289,7 +289,7 @@ fn read_srs_tg_gc(
         ),
         quality_flags: Vec::new(),
     };
-    record.validate()?;
+    record.validate_envelope()?;
     Ok(vec![record])
 }
 

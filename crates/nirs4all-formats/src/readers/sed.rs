@@ -6,8 +6,8 @@ use nirs4all_formats_core::{
 };
 
 use crate::readers::util::{
-    metadata_from_pairs, normalize_key, parse_number, read_bytes, record_from_signals,
-    safe_signal_name, signal_type_from_label, text_lossy_from_bytes,
+    measurement_line, metadata_from_pairs, normalize_key, parse_number, read_bytes,
+    record_from_signals, safe_signal_name, signal_type_from_label, text_lossy_from_bytes,
 };
 use crate::Reader;
 
@@ -59,6 +59,13 @@ impl Reader for SedReader {
             nirs4all_formats_core::Error::InvalidRecord("SED missing column header".to_string())
         })?;
         let headers = split_columns(header_line);
+        if headers.len() < 2 || headers.iter().any(|label| label.is_empty()) {
+            return Err(nirs4all_formats_core::Error::InvalidRecord(format!(
+                "SED column header on line {} must name the wavelength and each signal",
+                data_idx + 2
+            )));
+        }
+        let labels: Vec<&str> = headers.iter().map(String::as_str).collect();
         let mut axis = Vec::new();
         let signal_specs = headers
             .iter()
@@ -66,14 +73,14 @@ impl Reader for SedReader {
             .map(|label| SedSignalSpec::from_label(label))
             .collect::<Vec<_>>();
         let mut columns: Vec<Vec<f64>> = vec![Vec::new(); signal_specs.len()];
-        for line in lines.iter().skip(data_idx + 2) {
-            let numbers: Vec<f64> = line.split_whitespace().filter_map(parse_number).collect();
-            if numbers.len() < signal_specs.len() + 1 {
+        for (index, line) in lines.iter().enumerate().skip(data_idx + 2) {
+            if line.trim().is_empty() {
                 continue;
             }
-            axis.push(numbers[0]);
-            for index in 1..=signal_specs.len() {
-                columns[index - 1].push(numbers[index]);
+            let values = measurement_line("SED", index + 1, line, &labels)?;
+            axis.push(values[0]);
+            for (column, value) in columns.iter_mut().zip(values.into_iter().skip(1)) {
+                column.push(value);
             }
         }
         let mut signals = BTreeMap::new();
@@ -95,7 +102,13 @@ impl Reader for SedReader {
                 &spec.name,
                 "file",
             )?;
-            signals.insert(spec.name.clone(), signal);
+            if signals.insert(spec.name.clone(), signal).is_some() {
+                return Err(nirs4all_formats_core::Error::InvalidRecord(format!(
+                    "SED column header on line {} has duplicate signal name '{}'",
+                    data_idx + 2,
+                    spec.name
+                )));
+            }
         }
         let metadata = sed_metadata(metadata_pairs, &signal_specs);
         let mut warnings = Vec::new();

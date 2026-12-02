@@ -1,6 +1,6 @@
 [package]
 name = "nirs4allformats-r"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.88"
 resolver = "3"
@@ -17,7 +17,7 @@ extendr-api = { version = "0.9", default-features = false }
 # HDF5/netCDF, MATLAB + xz codecs). This is the canonical package
 # `nirs4allformats`. The smaller sibling `nirs4allformats.lite` sets
 # `default-features = false, features = ["fmt-hdf5", "fmt-matlab"]` (drops only
-# Parquet/Arrow). ./configure regenerates this section verbatim for the vendored
+# Parquet/Arrow and OpenSpecy RDS). ./configure regenerates this section verbatim for the vendored
 # tarball WITHOUT trimming optional readers; keep in sync.
 nirs4all-formats = { path = "../../../../../crates/nirs4all-formats" }
 nirs4all-formats-core = { path = "../../../../../crates/nirs4all-formats-core" }

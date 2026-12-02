@@ -9,6 +9,8 @@ registry, and returns a canonical, provenance-tracked `SpectralRecord` model. It
 does no modelling itself — it produces the records that
 [`nirs4all`](https://github.com/GBeurier/nirs4all) consumes.
 
+**[Request a format for reverse engineering](https://github.com/GBeurier/nirs4all-formats/issues/new?template=01-request-format.yml)** on GitHub to submit original files for a new reader.
+
 **Start here:** [Getting started](getting_started.md) ·
 [Installation](installation.md) · [Usage guide](usage.md) ·
 [Supported formats](SUPPORTED_FORMATS.md)
@@ -28,6 +30,7 @@ SUPPORTED_FORMATS
 :maxdepth: 2
 
 DATA_MODEL
+API_MATRIX
 NON_SPECTRAL_PROFILES
 OUTPUTS
 EXPORTS
@@ -95,6 +98,7 @@ formats/openspecy
 formats/parquet
 formats/perkin-elmer
 formats/pp-systems-unispec
+formats/raman-open-database
 formats/renishaw-wdf
 formats/row-spectral-table
 formats/scio-csv
@@ -110,6 +114,14 @@ formats/trivista-tvf
 formats/usgs-speclib
 formats/viavi-micronir
 formats/witec-wip
+```
+
+```{toctree}
+:caption: Contributing and maintenance
+:maxdepth: 1
+
+Contributor guide <https://github.com/GBeurier/nirs4all-formats/blob/main/CONTRIBUTING.md>
+maintenance/quality_gates
 ```
 
 ## The nirs4all ecosystem

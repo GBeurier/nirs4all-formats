@@ -4,7 +4,15 @@
 \alias{nirs4allformats_open_with_sidecars}
 \title{Decode raw bytes with companion sidecar files}
 \usage{
-nirs4allformats_open_with_sidecars(name, bytes, sidecars = list())
+nirs4allformats_open_with_sidecars(
+  name,
+  bytes,
+  sidecars = list(),
+  rows = NULL,
+  cols = NULL,
+  pixels = NULL,
+  single_record = FALSE
+)
 }
 \arguments{
 \item{name}{Character scalar. Logical file name of the primary file (with
@@ -15,6 +23,14 @@ extension), used for sniffing and provenance, e.g. \code{"cube.img"}.}
 \item{sidecars}{A named list of \code{raw} vectors. Each name is a companion file
 path relative to the primary file (e.g. \code{"cube.hdr"}); each value is that
 file's bytes. Defaults to an empty list.}
+\item{rows, cols}{Optional zero-based, half-open cube windows \code{c(start, end)}.
+A missing end (\code{NA}) selects through the final row or column.}
+
+\item{pixels}{Optional two-column matrix of zero-based \code{(row, col)} indices.
+Input order and duplicates are preserved. Incompatible with \code{rows} or \code{cols}.}
+
+\item{single_record}{Return a rectangular cube selection as one record with
+dimensions \code{row}, \code{col} and \code{x}. Incompatible with \code{pixels}.}
 }
 \value{
 A list of records, identical in shape to \code{\link[=nirs4allformats_open_records]{nirs4allformats_open_records()}}.

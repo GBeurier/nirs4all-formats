@@ -106,8 +106,8 @@ fn envi_sli_usgs_splib06a_in_memory_matches_path() {
 #[test]
 fn erdas_lan_aviris_in_memory_matches_path() {
     assert_records_match(
-        "samples/hyperspectral_cubes/92AV3C.lan",
-        &["92AV3C.spc", "92AV3GT.GIS"],
+        "samples/hyperspectral_cubes/synthetic/synthetic_aviris.lan",
+        &["synthetic_aviris.spc", "92AV3GT.GIS"],
         None,
     );
 }

@@ -14,5 +14,5 @@
 #' @seealso [nirs4allformats_native_available()].
 #' @export
 nirs4allformats_version <- function() {
-  as.character(utils::packageVersion("nirs4allformats.lite"))
+  as.character(utils::packageVersion(nirs4allformats_package_name))
 }
