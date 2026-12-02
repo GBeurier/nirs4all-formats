@@ -105,8 +105,10 @@ cargo build -p nirs4all-formats-capi --release
 The crate builds as a `cdylib`, `staticlib` and `rlib`. `build.rs` regenerates
 the header with cbindgen (config: `cbindgen.toml`); CI checks the committed
 header is up to date. Tagged releases attach per-OS archives
-(`nirs4all-formats-capi-<target>.{tar.gz,zip}`) with the library, the header and
-the licenses; see [Release](../RELEASE.md).
+(`nirs4all-formats-capi-<target>.{tar.gz,zip}`) with the header, licenses and
+both static and shared libraries. On Windows, link the static
+`nirs4all_formats_capi.lib` or use `nirs4all_formats_capi.dll.lib` with
+`nirs4all_formats_capi.dll`. See [Release](../RELEASE.md).
 
 ## Example
 

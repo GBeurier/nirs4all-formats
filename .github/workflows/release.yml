@@ -26,7 +26,7 @@ jobs:
         # bindings/python/pyproject.toml sets LZMA_API_STATIC so liblzma-sys
         # (pulled in by rds2rust) compiles its bundled xz sources instead of
         # linking a Homebrew liblzma that delocate rejects against the 11.0
-        # deployment target. See docs/dev/release_process.md.
+        # deployment target. See docs/RELEASE.md.
         os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
@@ -91,15 +91,13 @@ jobs:
           cp LICENSE "$STAGING/"
           cp LICENSING.md "$STAGING/"
           cp LICENSES/CeCILL-2.1.txt LICENSES/AGPL-3.0-or-later.txt "$STAGING/LICENSES/"
-          # Linux + macOS layouts
-          for lib in target/${{ matrix.target }}/release/libnirs4all_formats_capi.*; do
-            if [ -f "$lib" ]; then cp "$lib" "$STAGING/lib/"; fi
-          done
-          # Windows layout
-          if [ -f "target/${{ matrix.target }}/release/nirs4all_formats_capi.dll" ]; then
-            cp "target/${{ matrix.target }}/release/nirs4all_formats_capi.dll" "$STAGING/lib/"
-            cp "target/${{ matrix.target }}/release/nirs4all_formats_capi.dll.lib" "$STAGING/lib/" || true
-          fi
+          build_dir="target/${{ matrix.target }}/release"
+          case "$RUNNER_OS" in
+            Linux)   cp "$build_dir"/libnirs4all_formats_capi.{a,so} "$STAGING/lib/" ;;
+            macOS)   cp "$build_dir"/libnirs4all_formats_capi.{a,dylib} "$STAGING/lib/" ;;
+            Windows) cp "$build_dir"/nirs4all_formats_capi.{lib,dll,dll.lib} "$STAGING/lib/" ;;
+            *) exit 1 ;;
+          esac
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a "${STAGING}.zip" "$STAGING/"
           else
