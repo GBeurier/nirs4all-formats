@@ -5,7 +5,7 @@
 - Formats decodes vendor formats, including vendor containers such as HDF5; never `.n4a`. Parsers/sniffing live only in Rust; Python/R/WASM/C bindings call the registry and convert records. No modelling or GUI policy belongs here.
 - [IO](../nirs4all-io/AGENTS.md) owns inspection, configuration and dataset assembly; [Core](../nirs4all-core/AGENTS.md) owns the directed `.n4a` byte container/inventory. Sibling links are optional workspace navigation.
 - Core types/sniff contracts: `crates/nirs4all-formats-core/`; registry/readers: `crates/nirs4all-formats/`; CLI/C ABI: their sibling crates. Binding crates are excluded from workspace tests and need their own gates.
-- Start with the [supported-format catalogue](docs/SUPPORTED_FORMATS.md), [data model](docs/DATA_MODEL.md) and [conformance](docs/CONFORMANCE.md). Active release work is tracked in [RELEASE_BACKLOG.md](RELEASE_BACKLOG.md).
+- Start with the [supported-format catalogue](docs/SUPPORTED_FORMATS.md), [data model](docs/DATA_MODEL.md) and [conformance](docs/CONFORMANCE.md). Use the [release checks](docs/maintenance/quality_gates.md) and [release procedure](docs/RELEASE.md) for a new version.
 - Detailed commands/contracts are retained in [operations](AGENT_OPERATIONS.md).
 
 - Formats has no dependency on the Python `nirs4all` library; it produces the records consumed downstream.
