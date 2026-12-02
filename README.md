@@ -11,6 +11,8 @@ Rust-first, low-level readers for **NIRS and spectroscopy file formats**, with
 stable Python / R / WebAssembly / C bindings and conformance checks against
 reference loaders.
 
+**[Request a format for reverse engineering](https://github.com/GBeurier/nirs4all-formats/issues/new?template=01-request-format.yml)** on GitHub. Attach a shareable vendor file, its companion files and, if available, an export of the same acquisition.
+
 > **Status:** V1 RC security candidate (`0.2.9`). Over 40 native readers across ~58
 > format families are implemented and tested on a committed fixture corpus;
 > APIs are stable in shape but may still change before 1.0.

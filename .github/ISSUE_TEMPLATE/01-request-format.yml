@@ -1,77 +1,38 @@
-name: 📡 Request a new format
-description: Ask for support of a NIRS / spectroscopy file format that nirs4all-formats does not read yet.
-title: "[Format request] <vendor / format name>"
+name: Request a format for reverse engineering
+description: Submit a spectroscopy or hyperspectral file so a reader can be developed and checked locally.
+title: "[Format request] "
 labels: ["format-request"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping extend nirs4all-formats!
-
-        Parsers live **only** in the Rust core, so a new format means a new Rust reader. Two things make a request actionable:
-
-        1. Check the [supported-format catalogue](https://github.com/GBeurier/nirs4all-formats/blob/main/docs/SUPPORTED_FORMATS.md) first — your format may already be covered, sometimes through a generic CSV/Excel reader.
-        2. **Real sample files are the single biggest unblocker.** If you can share files, please also (or instead) use the *Provide reference files / samples* template.
+        This issue is public. Attach only files you can share publicly. If your data must stay private, describe the format and leave the attachment empty. A maintainer can discuss how to proceed.
   - type: input
-    id: format-name
+    id: format
     attributes:
-      label: Format / product name
-      placeholder: e.g. Foss WinISI .NIR, Perten Inframatic, Specim IQ cube
-    validations:
-      required: true
-  - type: input
-    id: vendor
-    attributes:
-      label: Vendor / instrument(s)
-      placeholder: e.g. Foss NIRSystems, Perten / PerkinElmer, Specim
-    validations:
-      required: true
-  - type: input
-    id: extensions
-    attributes:
-      label: File extension(s)
-      placeholder: e.g. .NIR, .DA, .cal
-    validations:
-      required: true
-  - type: dropdown
-    id: domain
-    attributes:
-      label: Measurement domain
-      options:
-        - NIR (near-infrared)
-        - MIR / FTIR
-        - UV-Vis
-        - Raman
-        - Hyperspectral imaging (cube)
-        - Other / not sure
+      label: Instrument, software or format name
+      placeholder: e.g. Specim IQ, ENVI .hdr + .dat, software version if known
     validations:
       required: true
   - type: textarea
-    id: producing-software
+    id: sample
     attributes:
-      label: Producing software & versions
-      description: Which software writes these files, and which versions do you use?
+      label: Original file and companions
+      description: Drag a ZIP into this field or link a public download. Keep original filenames, headers, calibration files and folder structure together. A small representative example is enough.
   - type: textarea
-    id: samples-availability
+    id: expected
     attributes:
-      label: Can you provide sample files?
-      description: Real files are the fastest way to unblock a reader. Tell us what you can share and under which conditions. You can drag & drop files into this box.
+      label: What should the reader recover?
+      description: Describe the signals, units and any metadata you need. For a cube, include its dimensions, wavelength units and any spatial coordinates or masks you know.
+    validations:
+      required: true
   - type: textarea
-    id: references
+    id: reference
     attributes:
-      label: Specs / reference readers
-      description: Links to any public format spec, vendor docs, or existing open-source readers (Python/R/MATLAB) we can compare against for conformance.
+      label: Reference export or known values (optional)
+      description: An export of the same acquisition from the vendor software is especially helpful. For a cube, a pixel location and its spectrum let us check band and spatial order.
   - type: textarea
-    id: use-case
+    id: rights
     attributes:
-      label: Use case
-      description: How would you use this format with nirs4all / nirs4all-formats? Roughly how common is it in your field?
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before submitting
-      options:
-        - label: I searched existing issues and the supported-format catalogue.
-          required: true
-        - label: I understand parsers are implemented in the Rust core, not in bindings.
-          required: true
+      label: Source and permission to reuse the sample
+      description: If you attach files, identify their source and say whether we may redistribute them as test fixtures. Include a license or permission reference when available.
