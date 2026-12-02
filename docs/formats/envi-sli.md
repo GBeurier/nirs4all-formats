@@ -76,6 +76,13 @@ libraries.
   map coordinates. Starting with package 0.4.0, ENVI Standard normalizes
   ignored voxels and nonfinite source values to missing measurements in
   the signal buffer.
+- **Unreleased:** Both profiles accept 64-bit integer values only when
+  the value fits exactly in the binary64 signal buffer. Values above 2^53 still work when
+  exactly representable. Any selected inexact value refuses the read with
+  the original integer in the diagnostic. ENVI Standard compares the
+  declared ignore value against the source word first and checks only
+  requested voxels. ENVI Spectral Library checks the declared spectra
+  under its raw-value policy.
 - Both ENVI record profiles treat a missing header offset as zero. A declared
   offset must be a nonnegative integer byte count. Invalid declarations are
   refused before the binary is decoded.

@@ -266,21 +266,28 @@ fn read_inner(
         .and_then(|value| value.checked_mul(bands))
         .ok_or_else(|| Error::InvalidRecord("ENVI SLI dimensions overflow".to_string()))?;
     let payload = &data_bytes[header_offset..];
-    let values = decode_numeric_payload(payload, data_type, byte_order)?;
-    if values.len() < expected_values {
+    let (width, decode) = numeric_decoder(data_type, byte_order)?;
+    let available_values = numeric_payload_len(payload, width)?;
+    if available_values < expected_values {
         return Err(Error::InvalidRecord(format!(
-            "ENVI SLI payload has {} values; expected {expected_values}",
-            values.len()
+            "ENVI SLI payload has {available_values} values; expected {expected_values}"
         )));
     }
 
     let mut warnings = Vec::new();
-    if values.len() > expected_values {
+    if available_values > expected_values {
         warnings.push(format!(
             "envi_sli_payload_trailing_values:{}",
-            values.len() - expected_values
+            available_values - expected_values
         ));
     }
+    let declared_payload = &payload[..expected_values * width];
+    let values = decode.collect(
+        declared_payload.chunks_exact(width),
+        expected_values,
+        None,
+        false,
+    )?;
 
     let (axis_values, axis_unit, axis_kind) = axis_from_header(&header, samples, &mut warnings)?;
     let spectra_names = parse_list(header_value(&header, "spectra names").unwrap_or_default());
@@ -495,28 +502,87 @@ fn parse_header_offset(header: &BTreeMap<String, String>) -> Result<usize> {
 // `resolve_data_path` was replaced by [`load_data_payload`] so the
 // resolver can serve sidecars from disk or memory uniformly.
 
-type EnviDecode = fn(&[u8]) -> f64;
+#[derive(Clone, Copy)]
+enum EnviDecode {
+    Plain(fn(&[u8]) -> f64),
+    Wide(fn(&[u8]) -> i128),
+}
+
+impl EnviDecode {
+    fn collect<'a>(
+        self,
+        chunks: impl Iterator<Item = &'a [u8]>,
+        count: usize,
+        ignore: Option<&IgnoreValue>,
+        normalize_missing: bool,
+    ) -> Result<Vec<f64>> {
+        let mut values = Vec::with_capacity(count);
+        // Select the precision policy once per output buffer.
+        match self {
+            Self::Plain(decode) if normalize_missing => values.extend(chunks.map(|bytes| {
+                let value = decode(bytes);
+                let ignored = ignore.is_some_and(|sentinel| match sentinel {
+                    IgnoreValue::Decoded(sentinel) => value == *sentinel,
+                    IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..bytes.len()],
+                });
+                if value.is_finite() && !ignored {
+                    value
+                } else {
+                    f64::NAN
+                }
+            })),
+            Self::Plain(decode) => values.extend(chunks.map(decode)),
+            Self::Wide(decode) => {
+                let sentinel = match ignore {
+                    Some(IgnoreValue::Encoded(sentinel)) => Some(sentinel),
+                    _ => None,
+                };
+                for bytes in chunks {
+                    if sentinel.is_some_and(|sentinel| bytes == sentinel) {
+                        values.push(f64::NAN);
+                        continue;
+                    }
+                    let integer = decode(bytes);
+                    let value = integer as f64;
+                    // Widen the comparison so rounding past i64::MAX/u64::MAX
+                    // cannot saturate back to the original integer.
+                    if value as i128 != integer {
+                        return Err(Error::InvalidRecord(format!(
+                            "ENVI 64-bit integer {integer} cannot be represented exactly as f64"
+                        )));
+                    }
+                    values.push(value);
+                }
+            }
+        }
+        Ok(values)
+    }
+}
 
 fn numeric_decoder(data_type: usize, byte_order: usize) -> Result<(usize, EnviDecode)> {
     macro_rules! decoder {
-        ($type:ty) => {{
-            let decode: EnviDecode = match byte_order {
-                0 => |bytes| <$type>::from_le_bytes(bytes.try_into().expect("chunk width")) as f64,
-                _ => |bytes| <$type>::from_be_bytes(bytes.try_into().expect("chunk width")) as f64,
+        ($type:ty, $representation:ident, $output:ty) => {{
+            let decode = match byte_order {
+                0 => EnviDecode::$representation(|bytes| {
+                    <$type>::from_le_bytes(bytes.try_into().expect("chunk width")) as $output
+                }),
+                _ => EnviDecode::$representation(|bytes| {
+                    <$type>::from_be_bytes(bytes.try_into().expect("chunk width")) as $output
+                }),
             };
             (std::mem::size_of::<$type>(), decode)
         }};
     }
-    let decoder: (usize, EnviDecode) = match data_type {
-        1 => (1, |bytes| bytes[0] as f64),
-        2 => decoder!(i16),
-        3 => decoder!(i32),
-        4 => decoder!(f32),
-        5 => decoder!(f64),
-        12 => decoder!(u16),
-        13 => decoder!(u32),
-        14 => decoder!(i64),
-        15 => decoder!(u64),
+    let decoder = match data_type {
+        1 => (1, EnviDecode::Plain(|bytes| f64::from(bytes[0]))),
+        2 => decoder!(i16, Plain, f64),
+        3 => decoder!(i32, Plain, f64),
+        4 => decoder!(f32, Plain, f64),
+        5 => decoder!(f64, Plain, f64),
+        12 => decoder!(u16, Plain, f64),
+        13 => decoder!(u32, Plain, f64),
+        14 => decoder!(i64, Wide, i128),
+        15 => decoder!(u64, Wide, i128),
         _ => {
             return Err(Error::InvalidRecord(format!(
                 "ENVI data type {data_type} is not supported yet"
@@ -539,12 +605,6 @@ fn numeric_payload_len(payload: &[u8], width: usize) -> Result<usize> {
         )));
     }
     Ok(payload.len() / width)
-}
-
-fn decode_numeric_payload(payload: &[u8], data_type: usize, byte_order: usize) -> Result<Vec<f64>> {
-    let (width, decode) = numeric_decoder(data_type, byte_order)?;
-    numeric_payload_len(payload, width)?;
-    Ok(payload.chunks_exact(width).map(decode).collect())
 }
 
 fn axis_from_header(
@@ -671,21 +731,10 @@ fn read_standard_cube(
     let raw_ignore_value = header_value(header, "data ignore value");
     let ignore_value =
         raw_ignore_value.and_then(|raw| parse_ignore_value(raw, data_type, byte_order));
-    let value_at = |row, col, band| {
+    let sentinel = ignore_value.as_ref().map(|(_, value)| value);
+    let bytes_at = |row, col, band| {
         let index = cube_value_index(&interleave, samples, lines, bands, row, col, band) * width;
-        let bytes = &payload[index..index + width];
-        let value = decode(bytes);
-        let ignored = ignore_value
-            .as_ref()
-            .is_some_and(|(_, sentinel)| match sentinel {
-                IgnoreValue::Decoded(sentinel) => value == *sentinel,
-                IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..width],
-            });
-        if value.is_finite() && !ignored {
-            value
-        } else {
-            f64::NAN
-        }
+        &payload[index..index + width]
     };
     let (axis_values, axis_unit, axis_kind) = axis_from_header(header, bands, &mut warnings)?;
     let map_info = parse_map_info(header);
@@ -745,10 +794,9 @@ fn read_standard_cube(
         let voxels = row_range.clone().flat_map(|row| {
             col_range
                 .clone()
-                .flat_map(move |col| (0..bands).map(move |band| value_at(row, col, band)))
+                .flat_map(move |col| (0..bands).map(move |band| bytes_at(row, col, band)))
         });
-        let mut cube = Vec::with_capacity(n_rows * n_cols * bands);
-        cube.extend(voxels);
+        let cube = decode.collect(voxels, n_rows * n_cols * bands, sentinel, true)?;
         let axis = SpectralAxis::new(axis_values.clone(), axis_unit.clone(), axis_kind.clone())?;
         let row_coord = SpectralAxis::new(
             row_range.clone().map(|r| r as f64).collect(),
@@ -810,7 +858,8 @@ fn read_standard_cube(
 
     let mut records = Vec::with_capacity(pixels.len());
     for (row, col) in pixels {
-        let spectrum = (0..bands).map(|band| value_at(row, col, band)).collect();
+        let voxels = (0..bands).map(|band| bytes_at(row, col, band));
+        let spectrum = decode.collect(voxels, bands, sentinel, true)?;
         records.push(make_cube_record(
             reader,
             header_source.clone(),
