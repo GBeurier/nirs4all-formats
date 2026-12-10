@@ -4,6 +4,15 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
+## [0.5.0] - 2026-12-10
+
+### Security
+
+- Require calamine 0.39 for spreadsheet decoding (RUSTSEC-2026-0628).
+- Require serde_json 1.0.157 or newer.
+- Update the Rust dependency lock to rustix 1.1.6 (RUSTSEC-2026-0486).
+- Require Rust 1.89 for the spreadsheet decoder and its bindings.
+
 ## [0.4.2] - 2026-12-10
 
 ### Fixed

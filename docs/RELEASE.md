@@ -123,9 +123,9 @@ Any ABI version change makes the next crate release a minor (see
 
 Update `docs/VERSIONING.md` whenever the ABI moves.
 
-### Rust 1.88 dependency resolution
+### Rust 1.89 dependency resolution
 
-The workspace and independently built Python, WASM and R bindings use Cargo resolver 3.
-Fresh builds prefer dependency releases compatible with the declared Rust 1.88 minimum;
-this avoids selecting `uuid >=1.27` (via `cfb`), which requires Rust 1.89.
-The resolver does not suppress security audits or alter parsing/numerical behavior.
+The Formats decoder, CLI, C ABI and bindings require Rust 1.89 for the
+calamine 0.39 spreadsheet reader. The standalone record types in
+`nirs4all-formats-core` retain their Rust 1.88 minimum. Cargo resolver 3
+prefers dependency releases compatible with each declared compiler floor.

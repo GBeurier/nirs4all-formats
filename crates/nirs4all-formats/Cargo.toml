@@ -3,7 +3,7 @@ name = "nirs4all-formats"
 description = "Rust-first NIRS and spectroscopy file loading facade."
 version.workspace = true
 edition.workspace = true
-rust-version = "1.88"
+rust-version = "1.89"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -31,7 +31,7 @@ nirs4all-formats-core.workspace = true
 arrow-array = { version = "60.1.0", optional = true }
 arrow-schema = { version = "60.1.0", optional = true }
 bytes = { version = "1", optional = true }
-calamine = { version = "=0.38.0", features = ["dates"] }
+calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, optional = true, features = ["alloc"] }
 cfb = "0.16.0"
 flate2 = "1.1.5"
