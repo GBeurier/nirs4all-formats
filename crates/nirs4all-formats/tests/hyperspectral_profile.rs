@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nirs4all_formats::{
-    open_path_with_options, open_with_sidecars_and_options, write_records, AxisOrder, CubeMask,
-    CubeWindow, Error, InMemorySidecars, ReadOptions, WriteOptions,
+    open_envi_scene, open_path_with_options, open_with_sidecars_and_options, write_records,
+    AxisOrder, CubeMask, CubeWindow, Error, InMemorySidecars, ReadOptions, WriteOptions,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -335,6 +335,193 @@ fn envi_int64_ignore_distinguishes_source_values_that_round_to_same_f64() {
                     assert_eq!(envi["data_ignore_value_raw"], raw);
                 }
             }
+        }
+    }
+}
+
+fn envi_wide_payload(values: &[i128], byte_order: usize) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|&value| {
+            let bits = value as u64; // Both unsigned and two's-complement signed words.
+            if byte_order == 0 {
+                bits.to_le_bytes()
+            } else {
+                bits.to_be_bytes()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn envi_wide_standard_preserves_exact_values_and_checks_only_selected_voxels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.img");
+    for (data_type, exact, inexact) in [
+        (
+            14,
+            [
+                i128::from(i64::MIN),
+                -(1 << 60) - 256,
+                (1 << 53) + 2,
+                (1 << 63) - 1024,
+            ],
+            [
+                i128::from(i64::MAX),
+                i128::from(i64::MIN) + 1,
+                (1 << 53) + 1,
+            ],
+        ),
+        (
+            15,
+            [
+                (1 << 53) - 1,
+                (1 << 53) + 2,
+                (1 << 63) + 2048,
+                (1 << 64) - 2048,
+            ],
+            [i128::from(u64::MAX), (1 << 63) + 1, (1 << 53) + 1],
+        ),
+    ] {
+        for byte_order in [0, 1] {
+            let header = format!(
+                "ENVI\nfile type = ENVI Standard\nsamples = 5\nlines = 1\nbands = 1\n\
+                data type = {data_type}\nbyte order = {byte_order}\n"
+            );
+            std::fs::write(path.with_extension("hdr"), &header).unwrap();
+            let sidecars = Arc::new(InMemorySidecars::new().with("wide.hdr", header.into_bytes()));
+            for unrepresentable in inexact {
+                let mut words = exact.to_vec();
+                words.push(unrepresentable);
+                let payload = envi_wide_payload(&words, byte_order);
+                std::fs::write(&path, &payload).unwrap();
+                let window = CubeWindow::new(0, Some(1), 0, Some(4));
+                let mut scene = open_envi_scene(&path).unwrap();
+                let range = scene.read_window(window.clone()).unwrap();
+                let decoded: Vec<_> = range.signals["spectrum"]
+                    .values
+                    .iter()
+                    .map(|&value| value as i128)
+                    .collect();
+                assert_eq!(decoded, exact);
+                let range_error = scene
+                    .read_window(CubeWindow::new(0, Some(1), 4, Some(5)))
+                    .unwrap_err();
+                let options = ReadOptions::default().with_cube_window(window);
+                for options in [options.clone(), options.single_record()] {
+                    let disk = open_path_with_options(&path, &options).unwrap();
+                    let memory = open_with_sidecars_and_options(
+                        "wide.img",
+                        &payload,
+                        sidecars.clone(),
+                        &options,
+                    )
+                    .unwrap();
+                    for records in [disk, memory] {
+                        let decoded: Vec<_> = records
+                            .iter()
+                            .flat_map(|record| &record.signals["spectrum"].values)
+                            .map(|&value| value as i128)
+                            .collect();
+                        assert_eq!(decoded, exact);
+                    }
+                }
+                let sparse = ReadOptions::default().with_cube_mask(CubeMask::new(vec![
+                    (0, 2),
+                    (0, 0),
+                    (0, 2),
+                ]));
+                let spectra = open_path_with_options(&path, &sparse).unwrap();
+                assert_eq!(
+                    spectra
+                        .iter()
+                        .map(|record| record.signals["spectrum"].values[0] as i128)
+                        .collect::<Vec<_>>(),
+                    [exact[2], exact[0], exact[2]]
+                );
+                for options in [
+                    ReadOptions::default(),
+                    ReadOptions::default().single_record(),
+                ] {
+                    let path_error = open_path_with_options(&path, &options).unwrap_err();
+                    let bytes_error = open_with_sidecars_and_options(
+                        "wide.img",
+                        &payload,
+                        sidecars.clone(),
+                        &options,
+                    )
+                    .unwrap_err();
+                    for error in [path_error, bytes_error] {
+                        assert!(matches!(error, Error::InvalidRecord(message)
+                            if message == format!("ENVI 64-bit integer {unrepresentable} cannot be represented exactly as f64")));
+                    }
+                }
+                assert!(matches!(range_error, Error::InvalidRecord(message)
+                    if message == format!("ENVI 64-bit integer {unrepresentable} cannot be represented exactly as f64")));
+            }
+        }
+    }
+}
+
+#[test]
+fn envi_wide_sli_checks_declared_measurements_in_both_entry_points() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.sli");
+    let header_path = path.with_extension("hdr");
+    for (data_type, byte_order, exact, unrepresentable) in [
+        (
+            14,
+            1,
+            [i128::from(i64::MIN), (1 << 63) - 1024],
+            i128::from(i64::MAX),
+        ),
+        (
+            15,
+            0,
+            [(1_i128 << 53) + 2, (1_i128 << 64) - 2048],
+            i128::from(u64::MAX),
+        ),
+    ] {
+        let header = format!(
+            "ENVI\nfile type = ENVI Spectral Library\nsamples = 2\nlines = 1\nbands = 1\n\
+            data type = {data_type}\nbyte order = {byte_order}\n"
+        );
+        // SLI keeps its raw-value contract even with a declared ignore value.
+        let header = format!("{header}data ignore value = {unrepresentable}\n");
+        std::fs::write(&header_path, &header).unwrap();
+        let sidecars = Arc::new(InMemorySidecars::new().with("wide.hdr", header.into_bytes()));
+        // The extra inexact word lies beyond the declared spectra.
+        let payload = envi_wide_payload(&[exact[0], exact[1], unrepresentable], byte_order);
+        std::fs::write(&path, &payload).unwrap();
+        let options = ReadOptions::default();
+        for records in [
+            open_path_with_options(&path, &options).unwrap(),
+            open_with_sidecars_and_options("wide.sli", &payload, sidecars.clone(), &options)
+                .unwrap(),
+        ] {
+            let record = &records[0];
+            let values = &record.signals["spectrum"].values;
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|&value| value as i128)
+                    .collect::<Vec<_>>(),
+                exact
+            );
+            assert!(record
+                .provenance
+                .warnings
+                .iter()
+                .any(|warning| warning == "envi_sli_payload_trailing_values:1"));
+        }
+        let payload = envi_wide_payload(&[exact[0], unrepresentable], byte_order);
+        std::fs::write(&path, &payload).unwrap();
+        for error in [
+            open_path_with_options(&path, &options).unwrap_err(),
+            open_with_sidecars_and_options("wide.sli", &payload, sidecars, &options).unwrap_err(),
+        ] {
+            assert!(matches!(error, Error::InvalidRecord(message)
+                if message == format!("ENVI 64-bit integer {unrepresentable} cannot be represented exactly as f64")));
         }
     }
 }

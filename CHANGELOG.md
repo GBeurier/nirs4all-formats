@@ -4,6 +4,14 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
+## [Unreleased]
+
+### Fixed
+
+- ENVI Standard cube reads, including range-backed windows, and ENVI Spectral
+  Library reads reject 64-bit integer measurements that would lose precision
+  in the normalized signal. Exactly representable integers retain their values.
+
 ## [0.4.1]
 
 ### Added

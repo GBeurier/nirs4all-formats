@@ -134,9 +134,13 @@ numeric value is available in `metadata.envi.data_ignore_value` when representab
 For integer storage, the sentinel must be an exact in-range integer. Decimal
 and exponent spellings are parsed without floating-point rounding. Comparison
 uses the stored bytes, and the numeric metadata retains the exact signed or
-unsigned integer even above 2^53. The raw
-string preserves the original spelling even in clients whose JSON numbers
-have limited precision.
+unsigned integer even above 2^53. The raw string preserves the original
+spelling even in clients whose JSON numbers have limited precision.
+
+The unreleased decoder emits selected 64-bit integer measurements from both
+ENVI profiles only when they are exactly representable in binary64. ENVI
+Standard matches the source ignore value first and emits the corresponding
+missing value. ENVI Spectral Library keeps its raw-value policy.
 
 The source band-use flags in `metadata.envi.bbl` are ordered along the spectral
 axis. Each flag is an exact numeric `1` (usable) or `0` (bad). A bad-band flag

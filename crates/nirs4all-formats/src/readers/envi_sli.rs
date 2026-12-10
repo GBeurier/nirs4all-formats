@@ -276,21 +276,26 @@ fn read_inner(
         .and_then(|value| value.checked_mul(bands))
         .ok_or_else(|| Error::InvalidRecord("ENVI SLI dimensions overflow".to_string()))?;
     let payload = &data_bytes[header_offset..];
-    let values = decode_numeric_payload(payload, data_type, byte_order)?;
-    if values.len() < expected_values {
+    let (width, decode) = numeric_decoder(data_type, byte_order)?;
+    let available_values = numeric_payload_len(payload.len() as u64, width)?;
+    if available_values < expected_values as u64 {
         return Err(Error::InvalidRecord(format!(
-            "ENVI SLI payload has {} values; expected {expected_values}",
-            values.len()
+            "ENVI SLI payload has {available_values} values; expected {expected_values}"
         )));
     }
 
     let mut warnings = Vec::new();
-    if values.len() > expected_values {
+    if available_values > expected_values as u64 {
         warnings.push(format!(
             "envi_sli_payload_trailing_values:{}",
-            values.len() - expected_values
+            available_values - expected_values as u64
         ));
     }
+    let values = payload
+        .chunks_exact(width)
+        .take(expected_values)
+        .map(|bytes| decode.read(bytes))
+        .collect::<Result<Vec<_>>>()?;
 
     let (axis_values, axis_unit, axis_kind) = axis_from_header(&header, samples, &mut warnings)?;
     let spectra_names = parse_list(header_value(&header, "spectra names").unwrap_or_default());
@@ -505,28 +510,55 @@ fn parse_header_offset<T: FromStr + Default>(header: &BTreeMap<String, String>) 
 // `resolve_data_path` was replaced by [`load_data_payload`] so the
 // resolver can serve sidecars from disk or memory uniformly.
 
-type EnviDecode = fn(&[u8]) -> f64;
+#[derive(Clone, Copy)]
+enum EnviDecode {
+    Plain(fn(&[u8]) -> f64),
+    Wide(fn(&[u8]) -> i128),
+}
+
+impl EnviDecode {
+    fn read(self, bytes: &[u8]) -> Result<f64> {
+        match self {
+            Self::Plain(decode) => Ok(decode(bytes)),
+            Self::Wide(decode) => {
+                let integer = decode(bytes);
+                let value = integer as f64;
+                // A round trip through i64 or u64 can saturate at the upper bound.
+                if value as i128 != integer {
+                    return Err(Error::InvalidRecord(format!(
+                        "ENVI 64-bit integer {integer} cannot be represented exactly as f64"
+                    )));
+                }
+                Ok(value)
+            }
+        }
+    }
+}
 
 fn numeric_decoder(data_type: usize, byte_order: usize) -> Result<(usize, EnviDecode)> {
     macro_rules! decoder {
-        ($type:ty) => {{
-            let decode: EnviDecode = match byte_order {
-                0 => |bytes| <$type>::from_le_bytes(bytes.try_into().expect("chunk width")) as f64,
-                _ => |bytes| <$type>::from_be_bytes(bytes.try_into().expect("chunk width")) as f64,
+        ($type:ty, $representation:ident, $output:ty) => {{
+            let decode = match byte_order {
+                0 => EnviDecode::$representation(|bytes| {
+                    <$type>::from_le_bytes(bytes.try_into().expect("chunk width")) as $output
+                }),
+                _ => EnviDecode::$representation(|bytes| {
+                    <$type>::from_be_bytes(bytes.try_into().expect("chunk width")) as $output
+                }),
             };
             (std::mem::size_of::<$type>(), decode)
         }};
     }
-    let decoder: (usize, EnviDecode) = match data_type {
-        1 => (1, |bytes| bytes[0] as f64),
-        2 => decoder!(i16),
-        3 => decoder!(i32),
-        4 => decoder!(f32),
-        5 => decoder!(f64),
-        12 => decoder!(u16),
-        13 => decoder!(u32),
-        14 => decoder!(i64),
-        15 => decoder!(u64),
+    let decoder = match data_type {
+        1 => (1, EnviDecode::Plain(|bytes| f64::from(bytes[0]))),
+        2 => decoder!(i16, Plain, f64),
+        3 => decoder!(i32, Plain, f64),
+        4 => decoder!(f32, Plain, f64),
+        5 => decoder!(f64, Plain, f64),
+        12 => decoder!(u16, Plain, f64),
+        13 => decoder!(u32, Plain, f64),
+        14 => decoder!(i64, Wide, i128),
+        15 => decoder!(u64, Wide, i128),
         _ => {
             return Err(Error::InvalidRecord(format!(
                 "ENVI data type {data_type} is not supported yet"
@@ -548,12 +580,6 @@ fn numeric_payload_len(payload_len: u64, width: usize) -> Result<u64> {
         )));
     }
     Ok(payload_len / width as u64)
-}
-
-fn decode_numeric_payload(payload: &[u8], data_type: usize, byte_order: usize) -> Result<Vec<f64>> {
-    let (width, decode) = numeric_decoder(data_type, byte_order)?;
-    numeric_payload_len(payload.len() as u64, width)?;
-    Ok(payload.chunks_exact(width).map(decode).collect())
 }
 
 fn axis_from_header(
@@ -651,14 +677,18 @@ fn read_standard_cube(
                 .flat_map(move |col| (0..bands).map(move |band| value_at(row, col, band)))
         });
         let mut values = Vec::with_capacity(rows.len() * cols.len() * bands);
-        values.extend(voxels);
+        for value in voxels {
+            values.push(value?);
+        }
         return Ok(vec![cube.make_dense_record(reader, header_source, data_source, rows, cols, values)?]);
     }
 
     let pixels = cube_pixels(options, lines, samples, CUBE_CONTEXT)?;
     let mut records = Vec::with_capacity(pixels.len());
     for (row, col) in pixels {
-        let spectrum = (0..bands).map(|band| value_at(row, col, band)).collect();
+        let spectrum = (0..bands)
+            .map(|band| value_at(row, col, band))
+            .collect::<Result<Vec<_>>>()?;
         records.push(make_cube_record(
             reader,
             header_source.clone(),
@@ -868,17 +898,16 @@ impl StandardCube {
         layout.header_offset + index * self.width as u64
     }
 
-    fn decode_value(&self, bytes: &[u8]) -> f64 {
-        let value = (self.decode)(bytes);
-        let ignored = self.ignore_value.as_ref().is_some_and(|sentinel| match sentinel {
-            IgnoreValue::Decoded(sentinel) => value == *sentinel,
-            IgnoreValue::Encoded(sentinel) => bytes == &sentinel[..self.width],
-        });
-        if value.is_finite() && !ignored {
-            value
-        } else {
-            f64::NAN
+    fn decode_value(&self, bytes: &[u8]) -> Result<f64> {
+        if matches!(&self.ignore_value, Some(IgnoreValue::Encoded(sentinel))
+            if bytes == &sentinel[..self.width])
+        {
+            return Ok(f64::NAN);
         }
+        let value = self.decode.read(bytes)?;
+        let ignored = matches!(self.ignore_value, Some(IgnoreValue::Decoded(sentinel))
+            if value == sentinel);
+        Ok(if value.is_finite() && !ignored { value } else { f64::NAN })
     }
 
     fn make_dense_record(

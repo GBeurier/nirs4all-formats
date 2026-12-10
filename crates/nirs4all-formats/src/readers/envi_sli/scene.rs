@@ -313,7 +313,7 @@ impl<S: Read + Seek> EnviScene<S> {
             let chunk = &mut scratch[..byte_len];
             self.source.read_exact(chunk).map_err(io_error)?;
             for (bytes, value) in chunk.chunks_exact(width).zip(values.by_ref()) {
-                *value = self.cube.decode_value(bytes);
+                *value = self.cube.decode_value(bytes)?;
             }
         }
         Ok(())
