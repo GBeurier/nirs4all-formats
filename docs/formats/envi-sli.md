@@ -76,7 +76,7 @@ libraries.
   map coordinates. Starting with package 0.4.0, ENVI Standard normalizes
   ignored voxels and nonfinite source values to missing measurements in
   the signal buffer.
-- **Unreleased:** Both profiles accept 64-bit integer values only when
+- **Since 0.4.2:** Both profiles accept 64-bit integer values only when
   the value fits exactly in the binary64 signal buffer. Values above 2^53 still work when
   exactly representable. Any selected inexact value refuses the read with
   the original integer in the diagnostic. ENVI Standard compares the

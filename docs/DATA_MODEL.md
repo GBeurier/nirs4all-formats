@@ -137,7 +137,7 @@ uses the stored bytes, and the numeric metadata retains the exact signed or
 unsigned integer even above 2^53. The raw string preserves the original
 spelling even in clients whose JSON numbers have limited precision.
 
-The unreleased decoder emits selected 64-bit integer measurements from both
+Starting with Formats 0.4.2, the decoder emits selected 64-bit integer measurements from both
 ENVI profiles only when they are exactly representable in binary64. ENVI
 Standard matches the source ignore value first and emits the corresponding
 missing value. ENVI Spectral Library keeps its raw-value policy.
