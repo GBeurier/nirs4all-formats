@@ -52,7 +52,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       # Some wasm deps compile bundled C to wasm32 (zstd-sys / lzma-sys) and need
       # clang; ubuntu-latest ships it (the demo-pages.yml wasm build relies on
@@ -68,7 +68,7 @@ jobs:
           # to v0.15.0 succeeded on the same commit).
           version: 'v0.15.0'
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
