@@ -46,3 +46,16 @@ Enforcement in this repository: `scripts/bump_version.sh --check` and the
 the conformance goldens and record-schema version, and the cbindgen-generated
 header. A guard that fails when a contract file changes without a minor bump
 is not automated yet.
+
+## Open decisions before 1.0
+
+A caller can construct `ReadOptions` with a struct literal that names every
+field or match every `SignalType` variant without a wildcard. Adding an option
+or a signal type can break that code at compile time. Before 1.0, define the
+supported construction and matching patterns and verify them in a downstream
+crate.
+
+For large ENVI Standard cubes, the reusable scene API streams the provenance
+hash during admission and reads the requested voxels for each window. The
+ordinary path reader still loads the full companion. Before 1.0, specify the
+memory guarantee for each entry point. See the [ENVI performance notes](formats/envi-sli.md#path-read-performance).
