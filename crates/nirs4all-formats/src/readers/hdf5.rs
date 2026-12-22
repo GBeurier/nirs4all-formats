@@ -11,7 +11,7 @@ use nirs4all_formats_core::{
 use serde_json::{json, Value};
 
 use crate::readers::hdf5_helpers::open_hdf5;
-use crate::readers::util::{provenance, safe_signal_name, signal_type_from_label};
+use crate::readers::util::{provenance, safe_signal_name, signal_type_from_label, IntoF64};
 use crate::registry::ReadOptions;
 use crate::sidecars::FsSidecars;
 use crate::Reader;
@@ -579,26 +579,8 @@ where
     let values = array
         .as_slice_memory_order()
         .ok_or_else(|| Error::InvalidRecord(format!("HDF5 {context} array is not contiguous")))?;
-    Ok(values.iter().cloned().map(IntoF64::into_f64).collect())
+    values.iter().cloned().map(IntoF64::into_f64).collect()
 }
-
-trait IntoF64 {
-    fn into_f64(self) -> f64;
-}
-
-macro_rules! impl_into_f64 {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl IntoF64 for $ty {
-                fn into_f64(self) -> f64 {
-                    self as f64
-                }
-            }
-        )*
-    };
-}
-
-impl_into_f64!(f32, f64, i8, u8, i16, u16, i32, u32, i64, u64);
 
 fn axis_kind(axis_name: &str, axis: &Dataset) -> AxisKind {
     let unit = attr_string(axis, "units")

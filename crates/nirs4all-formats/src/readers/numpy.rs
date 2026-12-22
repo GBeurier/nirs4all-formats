@@ -9,6 +9,7 @@ use nirs4all_formats_core::{
 use serde_json::json;
 use zip::ZipArchive;
 
+use crate::readers::util::IntoF64;
 use crate::Reader;
 
 pub struct NumpyReader;
@@ -563,15 +564,15 @@ fn decode_numeric_value(kind: char, width: usize, endian: Endian, chunk: &[u8]) 
         ('i', 2, false) => Ok(i16::from_be_bytes(chunk.try_into().expect("width")) as f64),
         ('i', 4, true) => Ok(i32::from_le_bytes(chunk.try_into().expect("width")) as f64),
         ('i', 4, false) => Ok(i32::from_be_bytes(chunk.try_into().expect("width")) as f64),
-        ('i', 8, true) => Ok(i64::from_le_bytes(chunk.try_into().expect("width")) as f64),
-        ('i', 8, false) => Ok(i64::from_be_bytes(chunk.try_into().expect("width")) as f64),
+        ('i', 8, true) => i64::from_le_bytes(chunk.try_into().expect("width")).into_f64(),
+        ('i', 8, false) => i64::from_be_bytes(chunk.try_into().expect("width")).into_f64(),
         ('u', 1, _) => Ok(u8::from_ne_bytes(chunk.try_into().expect("width")) as f64),
         ('u', 2, true) => Ok(u16::from_le_bytes(chunk.try_into().expect("width")) as f64),
         ('u', 2, false) => Ok(u16::from_be_bytes(chunk.try_into().expect("width")) as f64),
         ('u', 4, true) => Ok(u32::from_le_bytes(chunk.try_into().expect("width")) as f64),
         ('u', 4, false) => Ok(u32::from_be_bytes(chunk.try_into().expect("width")) as f64),
-        ('u', 8, true) => Ok(u64::from_le_bytes(chunk.try_into().expect("width")) as f64),
-        ('u', 8, false) => Ok(u64::from_be_bytes(chunk.try_into().expect("width")) as f64),
+        ('u', 8, true) => u64::from_le_bytes(chunk.try_into().expect("width")).into_f64(),
+        ('u', 8, false) => u64::from_be_bytes(chunk.try_into().expect("width")).into_f64(),
         _ => Err(Error::InvalidRecord(format!(
             "NumPy numeric dtype {kind}{width} is not supported"
         ))),

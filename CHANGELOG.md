@@ -4,6 +4,13 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
+## Unreleased
+
+### Fixed
+
+- NumPy, MATLAB and HDF5 reads refuse a 64-bit integer that double precision
+  would round, as ENVI reads already do. 2^53 + 1 was read as 2^53.
+
 ## [0.5.0] - 2026-12-10
 
 ### Security

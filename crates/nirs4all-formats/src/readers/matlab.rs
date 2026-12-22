@@ -14,7 +14,7 @@ use rds2rust::{DataFrameData, ParseConfig, RObject, VectorData};
 use serde_json::{json, Value};
 
 use crate::readers::hdf5_helpers::open_hdf5;
-use crate::readers::util::{provenance, single_signal_record, SingleSignalSpec};
+use crate::readers::util::{provenance, single_signal_record, IntoF64, SingleSignalSpec};
 use crate::registry::{ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
 use crate::Reader;
@@ -1282,21 +1282,21 @@ fn real_values(array: &Array, name: &str) -> Result<Vec<f64>> {
         NumericData::Single { real, imag: None } => {
             Ok(real.iter().map(|value| f64::from(*value)).collect())
         }
-        NumericData::Int8 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::UInt8 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::Int16 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::UInt16 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::Int32 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::UInt32 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::Int64 { real, imag: None } => Ok(values_to_f64(real)),
-        NumericData::UInt64 { real, imag: None } => Ok(values_to_f64(real)),
+        NumericData::Int8 { real, imag: None } => values_to_f64(real),
+        NumericData::UInt8 { real, imag: None } => values_to_f64(real),
+        NumericData::Int16 { real, imag: None } => values_to_f64(real),
+        NumericData::UInt16 { real, imag: None } => values_to_f64(real),
+        NumericData::Int32 { real, imag: None } => values_to_f64(real),
+        NumericData::UInt32 { real, imag: None } => values_to_f64(real),
+        NumericData::Int64 { real, imag: None } => values_to_f64(real),
+        NumericData::UInt64 { real, imag: None } => values_to_f64(real),
         _ => Err(Error::InvalidRecord(format!(
             "MATLAB {name} array is complex or unsupported"
         ))),
     }
 }
 
-fn values_to_f64<T>(values: &[T]) -> Vec<f64>
+fn values_to_f64<T>(values: &[T]) -> Result<Vec<f64>>
 where
     T: Copy + IntoF64,
 {
@@ -1363,26 +1363,8 @@ where
     let values = array
         .as_slice_memory_order()
         .ok_or_else(|| Error::InvalidRecord(format!("MATLAB {context} array is not contiguous")))?;
-    Ok(values.iter().cloned().map(IntoF64::into_f64).collect())
+    values.iter().cloned().map(IntoF64::into_f64).collect()
 }
-
-trait IntoF64 {
-    fn into_f64(self) -> f64;
-}
-
-macro_rules! impl_into_f64 {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl IntoF64 for $ty {
-                fn into_f64(self) -> f64 {
-                    self as f64
-                }
-            }
-        )*
-    };
-}
-
-impl_into_f64!(f32, f64, i8, u8, i16, u16, i32, u32, i64, u64);
 
 fn base_metadata(
     container: &str,
@@ -2021,8 +2003,8 @@ fn mat5_numeric_values(
             bytes
                 .chunks_exact($size)
                 .map($read)
-                .map(|value| value as f64)
-                .collect()
+                .map(IntoF64::into_f64)
+                .collect::<Result<_>>()?
         }};
     }
 

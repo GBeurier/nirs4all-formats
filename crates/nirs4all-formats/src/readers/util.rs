@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use nirs4all_formats_core::{
-    AxisKind, Provenance, Result, SignalType, SourceFile, SpectralArray, SpectralAxis,
+    AxisKind, Error, Provenance, Result, SignalType, SourceFile, SpectralArray, SpectralAxis,
     SpectralRecord,
 };
 use serde_json::{json, Value};
@@ -244,3 +244,39 @@ pub fn signal_type_from_label(label: &str) -> SignalType {
         SignalType::Unknown
     }
 }
+
+/// Convert a stored number to `f64`, refusing an integer that would be rounded.
+pub(super) trait IntoF64 {
+    fn into_f64(self) -> Result<f64>;
+}
+
+macro_rules! impl_into_f64 {
+    ($($ty:ty),*) => {
+        $(impl IntoF64 for $ty {
+            fn into_f64(self) -> Result<f64> {
+                Ok(f64::from(self))
+            }
+        })*
+    };
+}
+
+impl_into_f64!(f32, f64, i8, u8, i16, u16, i32, u32);
+
+macro_rules! impl_exact_into_f64 {
+    ($($ty:ty),*) => {
+        $(impl IntoF64 for $ty {
+            fn into_f64(self) -> Result<f64> {
+                let value = self as f64;
+                // A round trip through a 64-bit type can saturate at its bound.
+                if value as i128 != self as i128 {
+                    return Err(Error::InvalidRecord(format!(
+                        "64-bit integer {self} cannot be represented exactly as f64"
+                    )));
+                }
+                Ok(value)
+            }
+        })*
+    };
+}
+
+impl_exact_into_f64!(i64, u64);
