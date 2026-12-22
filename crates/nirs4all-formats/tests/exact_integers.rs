@@ -118,6 +118,55 @@ mod matlab {
         assert!(error.contains("9007199254740993"), "{error}");
     }
 
+    /// A labelled export: two samples, two channels and an unrelated variable.
+    fn labelled_file(first: i64, serial: i64) -> Vec<u8> {
+        const CHAR: (u32, u32) = (4, 4);
+        const INT64: (u32, u32) = (14, 12);
+        let text =
+            |chars: &str| -> Vec<u8> { chars.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let integers =
+            |values: &[i64]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let mut bytes = b"MATLAB 5.0 MAT-file".to_vec();
+        bytes.resize(124, b' ');
+        bytes.extend([0x00, 0x01, b'I', b'M']);
+        // MATLAB stores columns first: "1000", "1100" and "s1", "s2".
+        bytes.extend(matrix(
+            "VarLabels0",
+            CHAR.0,
+            2,
+            4,
+            CHAR.1,
+            &text("11010000"),
+        ));
+        bytes.extend(matrix("ObjLabels", CHAR.0, 2, 2, CHAR.1, &text("ss12")));
+        let cells = integers(&[first, 3, 2, 4]);
+        bytes.extend(matrix("Matrix", INT64.0, 2, 2, INT64.1, &cells));
+        bytes.extend(matrix(
+            "serial",
+            INT64.0,
+            1,
+            1,
+            INT64.1,
+            &integers(&[serial]),
+        ));
+        bytes
+    }
+
+    #[test]
+    fn a_matlab_variable_that_the_spectra_do_not_need_refuses_nothing() {
+        for serial in [7, ROUNDED] {
+            assert_eq!(
+                values("x.mat", &labelled_file(1, serial)).unwrap(),
+                [[1.0, 2.0], [3.0, 4.0]]
+            );
+        }
+        let error = values("x.mat", &labelled_file(ROUNDED, 7)).unwrap_err();
+        assert!(
+            error.contains("Matrix") && error.contains("9007199254740993"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn matlab_missing_values_stay_missing() {
         let spectrum = [f64::NAN.to_le_bytes(), 0.1_f64.to_le_bytes()].concat();

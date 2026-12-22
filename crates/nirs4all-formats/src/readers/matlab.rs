@@ -492,24 +492,44 @@ fn read_matlab_v5_structured(
     sidecars: &Arc<dyn SidecarResolver>,
 ) -> Result<Vec<SpectralRecord>> {
     let mat = Mat5Document::parse(bytes)?;
+    records_from_structured(&mat, path, source, reader, sidecars).map_err(|error| {
+        let inexact = mat.values.values().find_map(|value| match value {
+            Mat5Value::Inexact { name, error, .. } => Some((name, error)),
+            _ => None,
+        });
+        match inexact {
+            Some((name, reason)) => {
+                Error::InvalidRecord(format!("{error}; variable {name} is not read: {reason}"))
+            }
+            None => error,
+        }
+    })
+}
 
-    if let Some(records) = records_from_unscrambler_export(&mat, reader, source.clone())? {
+fn records_from_structured(
+    mat: &Mat5Document,
+    path: &Path,
+    source: SourceFile,
+    reader: &str,
+    sidecars: &Arc<dyn SidecarResolver>,
+) -> Result<Vec<SpectralRecord>> {
+    if let Some(records) = records_from_unscrambler_export(mat, reader, source.clone())? {
         return Ok(records);
     }
 
-    if let Some(records) = records_from_eigenvector_corn(&mat, reader, source.clone())? {
+    if let Some(records) = records_from_eigenvector_corn(mat, reader, source.clone())? {
         return Ok(records);
     }
-    if let Some(records) = records_from_nir_shootout(&mat, reader, source.clone())? {
+    if let Some(records) = records_from_nir_shootout(mat, reader, source.clone())? {
         return Ok(records);
     }
-    if let Some(records) = records_from_spectrochempy_dso(&mat, reader, source.clone())? {
+    if let Some(records) = records_from_spectrochempy_dso(mat, reader, source.clone())? {
         return Ok(records);
     }
-    if let Some(records) = records_from_als2004(&mat, reader, source.clone())? {
+    if let Some(records) = records_from_als2004(mat, reader, source.clone())? {
         return Ok(records);
     }
-    if let Some(records) = records_from_indian_pines(&mat, reader, source, path, sidecars)? {
+    if let Some(records) = records_from_indian_pines(mat, reader, source, path, sidecars)? {
         return Ok(records);
     }
 
@@ -543,7 +563,10 @@ fn records_from_unscrambler_export(
         .filter_map(Mat5Value::as_numeric)
         .filter(|m| m.dims.len() == 2 && m.rows() == objects.len() && m.cols() == labels.len())
         .collect();
-    if candidates.len() != 1 {
+    let inexact = mat.values.values().any(|value| {
+        matches!(value, Mat5Value::Inexact { dims, .. } if dims[..] == [objects.len(), labels.len()])
+    });
+    if candidates.len() != 1 || inexact {
         return Err(Error::InvalidRecord(
             "Unscrambler MAT export must contain exactly one matrix matching ObjLabels/VarLabels0"
                 .into(),
@@ -1450,6 +1473,13 @@ enum Mat5Value {
         name: String,
         fields: BTreeMap<String, Vec<Mat5Value>>,
     },
+    /// 64-bit integers that double precision would round. The file is refused
+    /// only when its spectra need them.
+    Inexact {
+        name: String,
+        dims: Vec<usize>,
+        error: String,
+    },
     Empty,
 }
 
@@ -1459,7 +1489,7 @@ impl Mat5Value {
             Self::Numeric(value) => Some(&value.name),
             Self::Char { name, .. } => Some(name),
             Self::Cell(value) => Some(&value.name),
-            Self::Struct { name, .. } => Some(name),
+            Self::Struct { name, .. } | Self::Inexact { name, .. } => Some(name),
             Self::Empty => None,
         }
     }
@@ -1822,8 +1852,20 @@ fn parse_mat5_numeric(
     endian: Mat5Endian,
 ) -> Result<Mat5Value> {
     let (tag, data) = read_mat5_subelement(bytes, cursor, endian)?;
-    let values = mat5_numeric_values(tag.data_type, data, endian)?;
-    Ok(Mat5Value::Numeric(Mat5Numeric { name, dims, values }))
+    match mat5_numeric_values(tag.data_type, data, endian) {
+        Ok(values) => Ok(Mat5Value::Numeric(Mat5Numeric { name, dims, values })),
+        Err(error)
+            if matches!(tag.data_type, Mat5DataType::Int64 | Mat5DataType::UInt64)
+                && data.len().is_multiple_of(8) =>
+        {
+            Ok(Mat5Value::Inexact {
+                name,
+                dims,
+                error: error.to_string(),
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn read_mat5_named_text(bytes: &[u8], cursor: &mut usize, endian: Mat5Endian) -> Result<String> {
