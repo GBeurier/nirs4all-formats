@@ -9,8 +9,9 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 ### Fixed
 
 - NumPy, MATLAB and HDF5 reads refuse a 64-bit integer that double precision
-  would round, as ENVI reads already do. 2^53 + 1 was read as 2^53. A
-  MATLAB variable that the spectra do not need does not refuse the file.
+  would round, as ENVI reads already do. 2^53 + 1 was read as 2^53. An HDF5
+  column beside the spectra is left out with a warning that names it. A MATLAB
+  variable that the spectra do not need does not refuse the file.
 
 ## [0.5.0] - 2026-12-10
 

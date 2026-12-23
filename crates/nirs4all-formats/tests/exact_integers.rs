@@ -175,3 +175,21 @@ mod matlab {
         assert_eq!(read[0][1], 0.1);
     }
 }
+
+/// Time stamps in nanoseconds need more digits than double precision has.
+#[cfg(feature = "fmt-hdf5")]
+#[test]
+fn an_hdf5_column_that_would_be_rounded_is_left_out_with_a_warning() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hdf5_integers/timestamps.h5");
+    let records = open_bytes(Path::new("timestamps.h5"), &std::fs::read(path).unwrap()).unwrap();
+    let samples = [([0.1, 0.2, 0.3], 1.5), ([0.4, 0.5, 0.6], 2.5)];
+    for (record, (spectrum, protein)) in records.iter().zip(samples) {
+        assert_eq!(record.signals.values().next().unwrap().values, spectrum);
+        assert_eq!(record.targets["protein"], protein);
+        assert!(!record.targets.contains_key("acquired_ns"));
+        let warnings = &record.provenance.warnings;
+        assert!(warnings[0].contains("acquired_ns"), "{warnings:?}");
+    }
+    assert_eq!(records.len(), 2);
+}

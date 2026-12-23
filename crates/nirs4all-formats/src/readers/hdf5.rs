@@ -145,7 +145,7 @@ pub(crate) fn read_hdf5_records(
         .iter()
         .map(|signal| signal.spectra_name.clone())
         .collect::<Vec<_>>();
-    let target_columns = target_columns(
+    let (target_columns, warnings) = target_columns(
         &candidate.group,
         sample_count,
         &candidate.axis_name,
@@ -196,7 +196,7 @@ pub(crate) fn read_hdf5_records(
             signal_type: dominant,
             targets,
             metadata,
-            provenance: provenance("hdf5-nirs", reader, source.clone(), Vec::new()),
+            provenance: provenance("hdf5-nirs", reader, source.clone(), warnings.clone()),
             quality_flags: Vec::new(),
         };
         record.validate_envelope()?;
@@ -414,16 +414,20 @@ fn sample_values(matrix: &[f64], layout: SpectraLayout, sample_index: usize) -> 
     }
 }
 
+/// Name and values of each target column.
+type TargetColumns = Vec<(String, Vec<f64>)>;
+
 fn target_columns(
     group: &Group,
     sample_count: usize,
     axis_name: &str,
     spectra_names: &[String],
-) -> Result<Vec<(String, Vec<f64>)>> {
+) -> Result<(TargetColumns, Vec<String>)> {
     let datasets = group
         .datasets()
         .map_err(|error| Error::InvalidRecord(format!("HDF5 dataset traversal error: {error}")))?;
     let mut targets = Vec::new();
+    let mut warnings = Vec::new();
     for dataset in datasets {
         let name = dataset.name();
         let element_count = dataset.num_elements().map_err(|error| {
@@ -439,11 +443,16 @@ fn target_columns(
         {
             continue;
         }
-        if let Ok(values) = read_numeric_vec(&dataset, name) {
-            targets.push((name.to_string(), values));
+        match read_numeric_vec(&dataset, name) {
+            Ok(values) => targets.push((name.to_string(), values)),
+            // An integer column that would be rounded, for example identifiers.
+            Err(error) if matches!(dataset.dtype(), Datatype::FixedPoint { .. }) => {
+                warnings.push(format!("column {name} is not read: {error}"));
+            }
+            Err(_) => {}
         }
     }
-    Ok(targets)
+    Ok((targets, warnings))
 }
 
 fn base_metadata(
