@@ -16,8 +16,8 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
   `.sed`, Ocean Optics `.jdx`, `.JazIrrad` and `.jaz`, Avantes `.IRR8` and
   `.Raw8`, SCIO `.csv` and ARM MFRSR `.nc` files. R did so for `.jaz`, `.Raw8`,
   some `.sed` and Bruker OPUS files, and gave the circular dichroism of a JASCO
-  `.jws` file, now its absorbance. R now opens an OPUS background file on its
-  interferogram, as Python does. For the former signal, name it:
+  `.jws` file, now its absorbance. Python now opens an OPUS background file on its
+  spectrum, as R did, not on its interferogram. For the former signal, name it:
   `signal="dark_reference"`.
 - `convert` and the conversion plan no longer start from the calibration curve
   of an Avantes `.IRR8` file.

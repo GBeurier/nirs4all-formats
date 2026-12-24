@@ -200,9 +200,10 @@ for the whole file, the first of:
 5. the raw counts or the single beam of the sample, then its interferogram.
 
 Signals of the same rank go by name, `signal` first. A reference, a dark, a
-calibration or an uncertainty is chosen only when the file holds nothing else.
-A background file therefore opens on its reference, without an error. Name the
-signal, for example `signal="white_reference"`, to load another one.
+calibration or an uncertainty is chosen only when the file holds nothing else, in
+the same order of types. A background file therefore opens on its reference
+spectrum, without an error. Name the signal, for example
+`signal="white_reference"`, to load another one.
 
 ## Binding Exports
 

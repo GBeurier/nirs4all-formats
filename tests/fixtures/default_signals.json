@@ -13,7 +13,7 @@
   "samples/bruker_opus/icr_087273_G3.0": "absorbance",
   "samples/bruker_opus/issue82_Opus_test.0": "absorbance",
   "samples/bruker_opus/opusreader_test_spectra.0": "reflectance",
-  "samples/bruker_opus/scpdata_background.0": "reference_interferogram",
+  "samples/bruker_opus/scpdata_background.0": "reference_spectrum",
   "samples/bruker_opus/scpdata_test.0000": "absorbance",
   "samples/bruker_opus/test_spectra.0": "reflectance",
   "samples/csv_tsv/idl_envi_output.txt": "s000",

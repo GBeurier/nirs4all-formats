@@ -79,7 +79,7 @@ pub struct SignalOutline {
 /// that is raw counts; any other signal of the sample; its raw counts or
 /// single beam; its interferogram. Equal signals go by name, `signal` first.
 /// A reference, dark, calibration or uncertainty is the answer only for
-/// records that hold nothing else, such as a background file.
+/// records that hold nothing else, such as a background file, in the same order.
 pub fn default_signal(records: &[SpectralRecord]) -> Option<&str> {
     first_choice(records.iter().flat_map(|record| {
         let signals = record.signals.iter();
@@ -104,9 +104,10 @@ fn first_choice<'a>(
             .iter()
             .position(|known| *known == name)
             .unwrap_or(4);
+        let beside = is_reference(name, role)
+            || is_calibration(name, role)
+            || *kind == SignalType::Uncertainty;
         let group = match kind {
-            _ if is_reference(name, role) || is_calibration(name, role) => 9,
-            SignalType::Uncertainty => 9,
             _ if named < 3 => 0,
             SignalType::Absorbance => 1,
             SignalType::Reflectance => 2,
@@ -116,7 +117,7 @@ fn first_choice<'a>(
             SignalType::Interferogram => 7,
             _ => 5,
         };
-        (group, named, name)
+        (beside, group, named, name)
     };
-    signals.map(rank).min().map(|(_, _, name)| name)
+    signals.map(rank).min().map(|(.., name)| name)
 }

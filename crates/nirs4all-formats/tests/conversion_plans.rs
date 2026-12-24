@@ -877,8 +877,9 @@ fn default_signal_goes_from_the_optical_spectrum_to_the_reference() {
         of("processed", SignalType::Unknown),
         of("counts", SignalType::RawCounts),
         of("an_interferogram", SignalType::Interferogram),
-        of("dark", SignalType::RawCounts),
+        // References come last, in the same order of types.
         of("white_reference", SignalType::Reflectance),
+        of("dark", SignalType::RawCounts),
     ];
     while !signals.is_empty() {
         let arrays = signals
