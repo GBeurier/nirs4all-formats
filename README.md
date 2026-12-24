@@ -22,7 +22,8 @@ pip install nirs4all-formats
 ```python
 import nirs4all_formats as formats
 
-records = formats.open_recordset("spectrum.sed")
+records = formats.open_recordset("spectrum.asd")
+records.signal_names()  # the names differ by file, here ['reflectance']
 X, wavelengths = records.to_numpy(signal="reflectance")
 ```
 

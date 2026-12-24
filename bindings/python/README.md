@@ -29,8 +29,8 @@ import nirs4all_formats as nio
 nio.probe_path("spectrum.jdx")
 
 # Lossless object model — every signal, axis, coord, metadata and provenance
-rs = nio.open_recordset("spectrum.sed")
-rs.signal_names()
+rs = nio.open_recordset("spectrum.asd")
+rs.signal_names()  # the names differ by file, here ['reflectance']
 
 # Modelling-ready projections (explicit; may be lossy)
 X, axis = rs.to_numpy(signal="reflectance")  # (X[n_samples, n_features], axis)

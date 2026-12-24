@@ -33,7 +33,8 @@ nirs4all-formats read-json samples/jcamp_dx/TESTSPEC.DX
 import nirs4all_formats as nio
 
 # Lossless object model: every signal, axis, coord, metadata and provenance
-records = nio.open_recordset("spectrum.sed")
+records = nio.open_recordset("spectrum.asd")
+records.signal_names()  # the names differ by file, here ['reflectance']
 
 # Or go straight to a modelling-ready matrix (X[n_samples, n_features], axis)
 X, axis = records.to_numpy(signal="reflectance")

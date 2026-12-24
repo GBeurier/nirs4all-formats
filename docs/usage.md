@@ -47,7 +47,8 @@ may be lossy; records that disagree on the spectral axis raise a strict error
 (resample with `nirs4all` first) rather than silently aligning.
 
 ```python
-rs = nio.open_recordset("spectrum.sed")
+rs = nio.open_recordset("spectrum.asd")
+rs.signal_names()   # the names differ by file, here ['reflectance']
 
 X, axis = rs.to_numpy(signal="reflectance")   # (X[n_samples, n_features], axis)
 df      = rs.to_pandas()                       # wide: metadata + x_<axis> columns

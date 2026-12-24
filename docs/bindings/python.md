@@ -84,8 +84,8 @@ Load, inspect, then project to a modelling matrix:
 ```python
 import nirs4all_formats as nio
 
-rs = nio.open_recordset("spectrum.sed")
-print(rs.signal_names(), len(rs))
+rs = nio.open_recordset("spectrum.asd")
+print(rs.signal_names(), len(rs))   # the names differ by file, here ['reflectance']
 
 X, axis = rs.to_numpy(signal="reflectance")   # (X[n_samples, n_features], axis)
 df      = rs.to_pandas()                        # wide frame for inspection/export
