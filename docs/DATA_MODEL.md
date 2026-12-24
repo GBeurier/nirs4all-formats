@@ -186,6 +186,24 @@ through the per-pixel projection, without the dense dimensions or aligned
 annotations. Direct ENVI and ERDAS cube materialization into IO is unsupported.
 This mapping specifies the handoff contract for a future IO adapter.
 
+## Default signal
+
+A file can hold several signals: the reflectance, the counts of the sample and
+its white and dark references. When the user names none, Rust
+(`default_signal`), Python, R and JavaScript (`defaultSignal`) choose one name
+for the whole file, the first of:
+
+1. a signal named `absorbance`, `reflectance` or `transmittance`, in this order;
+2. a signal of the type absorbance, reflectance or transmittance;
+3. a signal of the type of its record, except raw counts;
+4. any other signal of the sample, such as `processed` or `irradiance`;
+5. the raw counts or the single beam of the sample, then its interferogram.
+
+Signals of the same rank go by name, `signal` first. A reference, a dark, a
+calibration or an uncertainty is chosen only when the file holds nothing else.
+A background file therefore opens on its reference, without an error. Name the
+signal, for example `signal="white_reference"`, to load another one.
+
 ## Binding Exports
 
 Python exports should include:

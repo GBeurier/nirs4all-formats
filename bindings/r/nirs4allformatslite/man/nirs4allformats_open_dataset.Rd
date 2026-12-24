@@ -46,17 +46,11 @@ the JSON the core returns.
 }
 \section{Signal selection}{
 
-When \code{signal} is \code{NULL} the channel is chosen per record in this order:
-\enumerate{
-\item when the record-level \code{signal_type} is \code{"raw_counts"} or
-\code{"single_beam"}, the first present of \code{"absorbance"},
-\code{"reflectance"}, \code{"transmittance"};
-\item otherwise the first signal whose \code{signal_type} equals the
-record-level \code{signal_type};
-\item otherwise the first present of \code{"reflectance"}, \code{"absorbance"},
-\code{"transmittance"}, \code{"signal"};
-\item otherwise the alphabetically first signal name.
-}
+When \code{signal} is \code{NULL} one channel is chosen for the whole file, by the rule
+of the Rust core that every binding shares: a spectrum of the sample goes
+before its raw counts. A reference is chosen only for a file that holds
+nothing else, such as a background file.
+
 Passing an explicit \code{signal} name selects that channel and errors if a record
 lacks it.
 }

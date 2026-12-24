@@ -78,17 +78,11 @@ nirs4allformats_open_records <- function(path, rows = NULL, cols = NULL,
 #' the JSON the core returns.
 #'
 #' @section Signal selection:
-#' When `signal` is `NULL` the channel is chosen per record in this order:
-#' \enumerate{
-#'   \item when the record-level `signal_type` is `"raw_counts"` or
-#'     `"single_beam"`, the first present of `"absorbance"`, `"reflectance"`,
-#'     `"transmittance"`;
-#'   \item otherwise the first signal whose `signal_type` equals the
-#'     record-level `signal_type`;
-#'   \item otherwise the first present of `"reflectance"`, `"absorbance"`,
-#'     `"transmittance"`, `"signal"`;
-#'   \item otherwise the alphabetically first signal name.
-#' }
+#' When `signal` is `NULL` one channel is chosen for the whole file, by the rule
+#' of the Rust core that every binding shares: a spectrum of the sample goes
+#' before its raw counts. A reference is chosen only for a file that holds
+#' nothing else, such as a background file.
+#'
 #' Passing an explicit `signal` name selects that channel and errors if a record
 #' lacks it.
 #'
@@ -158,6 +152,7 @@ nirs4allformats_dataset_from_records <- function(records, signal = NULL) {
   if (length(records) == 0) {
     stop("Rust reader returned no records", call. = FALSE)
   }
+  signal <- signal %||% nirs4allformats_default_signal(records)
 
   rows <- list()
   sample_ids <- character()
@@ -749,7 +744,7 @@ nirs4allformats_walk_path <- function(path,
   parsed$entries %||% list()
 }
 
-nirs4allformats_run_cli <- function(args) {
+nirs4allformats_run_cli <- function(args, input = NULL) {
   command <- nirs4allformats_reader_command()
   stdout <- tempfile("nirs4allformats-stdout-")
   stderr <- tempfile("nirs4allformats-stderr-")
@@ -758,7 +753,8 @@ nirs4allformats_run_cli <- function(args) {
     command[[1]],
     shQuote(c(command[-1], args)),
     stdout = stdout,
-    stderr = stderr
+    stderr = stderr,
+    input = input
   )
   if (!identical(status, 0L)) {
     message <- paste(readLines(stderr, warn = FALSE), collapse = "\n")
@@ -819,36 +815,25 @@ nirs4allformats_repo_root <- function() {
   NULL
 }
 
-nirs4allformats_select_signal <- function(record, requested = NULL) {
+nirs4allformats_default_signal <- function(records) {
+  outlines <- unique(lapply(records, function(record) {
+    list(signal_type = record$signal_type,
+         signals = lapply(record$signals, `[`, c("signal_type", "role")))
+  }))
+  payload <- as.character(jsonlite::toJSON(outlines, auto_unbox = TRUE))
+  nirs4allformats_native_call("nirs4allformats_native_default_signal", payload) %||%
+    nirs4allformats_run_cli("default-signal", input = payload)
+}
+
+nirs4allformats_select_signal <- function(record, requested) {
   signals <- record$signals
   if (!is.list(signals) || length(signals) == 0) {
     stop("Record has no signals", call. = FALSE)
   }
-  if (!is.null(requested)) {
-    if (is.null(signals[[requested]])) {
-      stop(sprintf("Record does not contain signal '%s'", requested), call. = FALSE)
-    }
-    return(list(name = requested, payload = signals[[requested]]))
+  if (is.null(signals[[requested]])) {
+    stop(sprintf("Record does not contain signal '%s'", requested), call. = FALSE)
   }
-  preferred <- record$signal_type
-  # The type of a record can be the one of its reference: a computed spectrum
-  # goes before raw counts and single beams.
-  computed <- intersect(c("absorbance", "reflectance", "transmittance"), names(signals))
-  if (length(computed) > 0 && preferred %in% c("raw_counts", "single_beam")) {
-    return(list(name = computed[[1]], payload = signals[[computed[[1]]]]))
-  }
-  for (name in names(signals)) {
-    if (identical(signals[[name]]$signal_type, preferred)) {
-      return(list(name = name, payload = signals[[name]]))
-    }
-  }
-  for (name in c("reflectance", "absorbance", "transmittance", "signal")) {
-    if (!is.null(signals[[name]])) {
-      return(list(name = name, payload = signals[[name]]))
-    }
-  }
-  name <- sort(names(signals))[[1]]
-  list(name = name, payload = signals[[name]])
+  list(name = requested, payload = signals[[requested]])
 }
 
 nirs4allformats_sample_id <- function(record, metadata, row_index) {

@@ -21,8 +21,9 @@ pub use nirs4all_formats_core::xlsx_cells::{
     XLSX_CELLS_VERSION,
 };
 pub use nirs4all_formats_core::{
-    AxisKind, AxisOrder, Confidence, Error, FormatProbe, Provenance, Result, SidecarResolver,
-    SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
+    default_signal, default_signal_of, AxisKind, AxisOrder, Confidence, Error, FormatProbe,
+    Provenance, RecordOutline, Result, SidecarResolver, SignalOutline, SignalType, SourceFile,
+    SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
 };
 pub use readers::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};
 pub use registry::{

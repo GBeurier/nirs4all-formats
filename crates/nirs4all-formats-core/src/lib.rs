@@ -16,7 +16,7 @@ pub use model::{
     RECORD_SCHEMA_VERSION,
 };
 pub use sidecar::SidecarResolver;
-pub use signal::SignalType;
+pub use signal::{default_signal, default_signal_of, RecordOutline, SignalOutline, SignalType};
 pub use sniff::{Confidence, FormatProbe};
 pub use xlsx_cells::{
     DecodedCell, DecodedSheet, DecodedWorkbook, XlsxCellOrigin, XlsxCellValue, XlsxDateKind,

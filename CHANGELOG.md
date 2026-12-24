@@ -6,6 +6,22 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## [0.5.1] - Unreleased
 
+### Changed
+
+- One rule chooses the signal of a file with several signals when the user names
+  none, in Rust (`default_signal`), Python, R, JavaScript (`defaultSignal`) and
+  the command line (`default-signal`): a spectrum of the sample, never a
+  reference beside it. See [default signal](docs/DATA_MODEL.md#default-signal).
+  Python loaded a dark or white reference, or raw counts, for Spectral Evolution
+  `.sed`, Ocean Optics `.jdx`, `.JazIrrad` and `.jaz`, Avantes `.IRR8` and
+  `.Raw8`, SCIO `.csv` and ARM MFRSR `.nc` files. R did so for `.jaz`, `.Raw8`,
+  some `.sed` and Bruker OPUS files, and gave the circular dichroism of a JASCO
+  `.jws` file, now its absorbance. R now opens an OPUS background file on its
+  interferogram, as Python does. For the former signal, name it:
+  `signal="dark_reference"`.
+- `convert` and the conversion plan no longer start from the calibration curve
+  of an Avantes `.IRR8` file.
+
 ### Added
 
 - Release tags build the browser files `nirs4all-formats-browser-web-*` and their
@@ -17,9 +33,6 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
   would round, as ENVI reads already do. 2^53 + 1 was read as 2^53. An HDF5
   column beside the spectra is left out with a warning that names it. A MATLAB
   variable that the spectra do not need does not refuse the file.
-- R: `nirs4allformats_open_dataset()` gave the instrument reference of a Bruker
-  OPUS file that holds a reflectance spectrum. It now gives the reflectance, as
-  Python does. No other sample file changes.
 
 ## [0.5.0] - 2026-12-10
 

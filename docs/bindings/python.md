@@ -46,7 +46,8 @@ back into samples, so you still get `X[n_pixels, n_bands]` for modelling.
 ## Projections (explicit, possibly lossy)
 
 Methods on `SpectralRecordSet` flatten the chosen feature dimension into columns
-and every other dimension into samples:
+and every other dimension into samples. Without `signal` they load
+`default_signal()`, see [default signal](../DATA_MODEL.md#default-signal):
 
 - `to_numpy(signal=None, feature_dim="x")`: `(X[n_samples, n_features], axis)`;
 - `to_pandas(signal=None)`: wide DataFrame — metadata + reserved

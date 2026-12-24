@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use extendr_api::{prelude::*, Result as RResult};
 use nirs4all_formats::{
-    export_targets, open_bytes_with_options, open_path_with_options,
+    default_signal_of, export_targets, open_bytes_with_options, open_path_with_options,
     open_with_sidecars_and_options, probe_path, walk_path, write_records, InMemorySidecars,
-    ReadOptions, SidecarResolver, WalkOptions, WalkOutcome, WriteOptions,
+    ReadOptions, RecordOutline, SidecarResolver, WalkOptions, WalkOutcome, WriteOptions,
 };
 
 fn to_string<T: serde::Serialize>(value: &T) -> std::result::Result<String, Error> {
@@ -136,6 +136,14 @@ fn nirs4allformats_native_walk(
     to_string(&payload)
 }
 
+/// Name of the signal to load from JSON records when the user names none.
+/// @export
+#[extendr]
+fn nirs4allformats_native_default_signal(records: &str) -> String {
+    let records: Vec<RecordOutline> = unwrap_or_throw(serde_json::from_str(records));
+    unwrap_or_throw(default_signal_of(&records).ok_or("the records hold no signal")).to_string()
+}
+
 /// Return the export formats and software presets as JSON.
 /// @export
 #[extendr]
@@ -172,6 +180,7 @@ extendr_module! {
     fn nirs4allformats_native_read_bytes;
     fn nirs4allformats_native_read_with_sidecars;
     fn nirs4allformats_native_walk;
+    fn nirs4allformats_native_default_signal;
     fn nirs4allformats_native_export_targets;
     fn nirs4allformats_native_convert;
 }

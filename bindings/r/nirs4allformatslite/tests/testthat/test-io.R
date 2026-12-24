@@ -44,13 +44,24 @@ test_that("flat dataset rejects mixed spectral identities", {
                "different signal types")
 })
 
-test_that("the default is the computed spectrum, not the instrument reference", {
-  path <- sample_path("samples/bruker_opus/test_spectra.0")
-  dataset <- nirs4allformats_open_dataset(path)
-  expect_equal(dataset$signal_type, "reflectance")
-  expect_equal(dataset$x, nirs4allformats_open_dataset(path, signal = "reflectance")$x)
-  reference <- nirs4allformats_open_dataset(path, signal = "reference_spectrum")
-  expect_equal(reference$signal_type, "single_beam")
+test_that("the default of each sample file is the expected signal", {
+  table <- jsonlite::fromJSON(sample_path("tests/fixtures/default_signals.json"))
+  default_signal <- get(
+    "nirs4allformats_default_signal",
+    envir = environment(nirs4allformats_open_dataset)
+  )
+  defaults <- lapply(names(table), function(path) {
+    default_signal(nirs4allformats_open_records(sample_path(path)))
+  })
+  expect_equal(stats::setNames(defaults, names(table)), table)
+})
+
+test_that("the default is the reflectance, not the reference of the instrument", {
+  for (path in c("samples/bruker_opus/test_spectra.0",
+                 "samples/spectral_evolution/serbinsh_cvars_grape_leaf.sed")) {
+    dataset <- nirs4allformats_open_dataset(sample_path(path))
+    expect_equal(dataset$signal_type, "reflectance")
+  }
 })
 
 test_that("probe_path returns candidate readers", {

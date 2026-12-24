@@ -15,7 +15,7 @@
      `window.__N4F_EMBED__`, so there is NO module import and NO fetch — both
      of which browsers block on file://.
    `WASM` ends up holding {version, features, probeBytes, openBytes,
-   openWithSidecars, sidecarRequirements} either way. */
+   openWithSidecars, sidecarRequirements, defaultSignal} either way. */
 let WASM = null;
 const EMBED = (typeof window !== "undefined") ? window.__N4F_EMBED__ : null;
 
@@ -671,7 +671,7 @@ function buildResult(ds, withReset) {
   const { records, name: fileName, probes, size, fileCount } = ds;
   const names = [];
   for (const r of records) for (const k of Object.keys(r.signals || {})) if (!names.includes(k)) names.push(k);
-  state.records = records; state.fileName = fileName; state.signalNames = names; state.active = names[0] || null; state.view = "signal";
+  state.records = records; state.fileName = fileName; state.signalNames = names; state.active = WASM.defaultSignal(records) || null; state.view = "signal";
   const prov = records[0].provenance || {};
 
   const wrap = el("div");

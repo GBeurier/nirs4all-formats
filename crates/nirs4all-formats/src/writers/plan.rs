@@ -6,6 +6,7 @@
 //! Pure selections of points name no method. Range checks only convert the two
 //! limits of the measured axis to place a grid inside it.
 
+use nirs4all_formats_core::signal::{has_word, is_calibration, is_dark, is_reference};
 use nirs4all_formats_core::{SignalType, SpectralArray, SpectralRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -469,7 +470,7 @@ impl<'a> Planner<'a> {
                 fix: fix.to_string(),
             })
         };
-        if is_reference(name, signal) {
+        if is_reference(name, &signal.role) {
             return refuse(
                 "reference_signal",
                 format!("'{name}' is a reference measurement, not a spectrum of the sample"),
@@ -535,9 +536,9 @@ impl<'a> Planner<'a> {
         for (record, sample) in self.holders(name) {
             let find = |dark_wanted: bool| {
                 record.signals.iter().find(|(other, reference)| {
-                    let dark = is_dark(other, reference);
+                    let dark = is_dark(other, &reference.role);
                     other.as_str() != name
-                        && is_reference(other, reference)
+                        && is_reference(other, &reference.role)
                         && dark == dark_wanted
                         && reference.signal_type != SignalType::Interferogram
                         && (dark || reference.signal_type == *kind)
@@ -550,7 +551,7 @@ impl<'a> Planner<'a> {
                     record
                         .signals
                         .iter()
-                        .any(|(n, s)| n != name && is_reference(n, s) && !is_dark(n, s))
+                        .any(|(n, s)| n != name && is_reference(n, &s.role) && !is_dark(n, &s.role))
                 }) {
                     format!(
                         "'{name}' ({}) has no reference measured on the same axis in every record",
@@ -659,6 +660,7 @@ impl<'a> Planner<'a> {
                 .next()
                 .is_some_and(|(record, _)| record.signal_type == signal.signal_type);
             let rank = match source {
+                _ if is_calibration(name, &signal.role) => return None,
                 Source::Optical if wanted.as_ref() == Some(&signal.signal_type) => 0,
                 Source::Optical => 1,
                 Source::Unknown => 2,
@@ -885,7 +887,7 @@ impl<'a> Planner<'a> {
                     ),
                 };
                 if signal.signal_type == SignalType::RawCounts
-                    && !has_word(name, signal, &["norm", "normalized"])
+                    && !has_word(name, &signal.role, &["norm", "normalized"])
                 {
                     match self.integration_times(name) {
                         Some(false) => {
@@ -1832,32 +1834,6 @@ fn is_peak_table(record: &SpectralRecord) -> bool {
             .and_then(|jcamp| jcamp.get("data_type"))
             .and_then(Value::as_str)
             .is_some_and(|kind| kind.to_ascii_uppercase().contains("PEAK"))
-}
-
-/// Lower-case words of a signal's name and role.
-fn words(name: &str, signal: &SpectralArray) -> Vec<String> {
-    format!("{} {}", name, signal.role)
-        .to_ascii_lowercase()
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn has_word(name: &str, signal: &SpectralArray, wanted: &[&str]) -> bool {
-    words(name, signal)
-        .iter()
-        .any(|word| wanted.contains(&word.as_str()))
-}
-
-/// References are named or given roles such as `white_reference`,
-/// `dark_reference`, `reference`, `Reference Spectrum` or `Norm. DN (Ref.)`.
-fn is_reference(name: &str, signal: &SpectralArray) -> bool {
-    has_word(name, signal, &["reference", "ref", "white", "dark"])
-}
-
-fn is_dark(name: &str, signal: &SpectralArray) -> bool {
-    has_word(name, signal, &["dark"])
 }
 
 fn described(signal: &SpectralArray) -> String {

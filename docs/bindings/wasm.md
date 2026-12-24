@@ -33,7 +33,7 @@ The `filename` argument is required because several sniffers disambiguate by
 extension (`.lan`, `.spc`, `.hdr`, …). Only the first 8 KB of `bytes` is used for
 probing; pass the whole buffer or just the head.
 
-Supply `{ rows: [2, 3], cols: [4, 6], single_record: true }` to read a rectangular cube window. Alternatively, `pixels: [[2, 4], [2, 5]]` requests ordered pixel records. The Rust owner validates the options. Use `sidecarRequirements(filename, bytes)` to discover required and optional companions before opening.
+Supply `{ rows: [2, 3], cols: [4, 6], single_record: true }` to read a rectangular cube window. Alternatively, `pixels: [[2, 4], [2, 5]]` requests ordered pixel records. The Rust owner validates the options. Use `sidecarRequirements(filename, bytes)` to discover required and optional companions before opening. `defaultSignal(records)` names the signal to show or load when the user names none, see [default signal](../DATA_MODEL.md#default-signal).
 
 ### Shapes
 

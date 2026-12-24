@@ -57,6 +57,9 @@ enum Command {
         #[arg(long = "bytes-file", value_name = "PATH")]
         bytes_file: Option<PathBuf>,
     },
+    /// Read JSON records, as `read-json` prints them, from standard input and
+    /// print the name of the signal to load when the user names none.
+    DefaultSignal,
     /// List export formats, software presets and format requirements as JSON.
     Targets,
     /// Plan the conversions that make a file writable for a target.
@@ -188,6 +191,12 @@ fn main() -> anyhow::Result<()> {
                     .with_context(|| format!("failed to decode {}", path.display()))?
             };
             println!("{}", serde_json::to_string_pretty(&records)?);
+        }
+        Command::DefaultSignal => {
+            let records: Vec<nirs4all_formats::RecordOutline> =
+                serde_json::from_reader(std::io::stdin().lock()).context("invalid records")?;
+            let name = nirs4all_formats::default_signal_of(&records);
+            println!("{}", name.context("the records hold no signal")?);
         }
         Command::Targets => {
             let catalog = nirs4all_formats::export_targets();

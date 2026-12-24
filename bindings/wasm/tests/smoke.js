@@ -288,4 +288,15 @@ console.log('features:', wasm.features());
   assert.throws(() => wasm.writeRecords(records, 'records-json', {}), error);
 }
 
+// The default signal of each sample file is the one of Rust, Python and R.
+{
+  const table = JSON.parse(readSample('tests/fixtures/default_signals.json'));
+  for (const [file, expected] of Object.entries(table)) {
+    const records = wasm.openBytes(path.basename(file), readSample(file));
+    assert.equal(wasm.defaultSignal(records), expected, file);
+  }
+  assert.equal(wasm.defaultSignal([]), undefined);
+  assert.throws(() => wasm.defaultSignal([{}]), { code: 'invalid_argument' });
+}
+
 console.log('OK: WASM smoke tests passed (probe + open_bytes + export + plans)');

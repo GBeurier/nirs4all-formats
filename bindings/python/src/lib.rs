@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nirs4all_formats::{
-    export_targets, open_bytes_with_options, open_path_with_options,
+    default_signal_of, export_targets, open_bytes_with_options, open_path_with_options,
     open_with_sidecars_and_options, plan_conversion, probe_path, walk_path, write_records,
-    CubeMask, CubeWindow, InMemorySidecars, PlanOptions, ReadOptions, SidecarResolver,
-    SpectralRecord, WalkOptions, WalkOutcome, WriteOptions,
+    CubeMask, CubeWindow, InMemorySidecars, PlanOptions, ReadOptions, RecordOutline,
+    SidecarResolver, SpectralRecord, WalkOptions, WalkOutcome, WriteOptions,
 };
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
@@ -250,6 +250,15 @@ fn py_validate_records(py: Python<'_>, records: &Bound<'_, PyAny>) -> PyResult<(
     SpectralRecord::validate_all(&records).map_err(|error| value_error(py, &error, error.code()))
 }
 
+/// Name of the signal to load from records when the user names none.
+#[pyfunction]
+#[pyo3(name = "default_signal", text_signature = "(records)")]
+fn py_default_signal(py: Python<'_>, records: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let records: Vec<RecordOutline> =
+        depythonize(records).map_err(|error| value_error(py, error, "invalid_argument"))?;
+    Ok(default_signal_of(&records).map(str::to_string))
+}
+
 /// Write record dicts to an export format or software preset.
 #[pyfunction]
 #[pyo3(name = "write_records", text_signature = "(records, target, options)")]
@@ -319,6 +328,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_open_with_sidecars, m)?)?;
     m.add_function(wrap_pyfunction!(py_walk_path, m)?)?;
     m.add_function(wrap_pyfunction!(py_validate_records, m)?)?;
+    m.add_function(wrap_pyfunction!(py_default_signal, m)?)?;
     m.add_function(wrap_pyfunction!(py_write_records, m)?)?;
     m.add_function(wrap_pyfunction!(py_export_targets, m)?)?;
     m.add_function(wrap_pyfunction!(py_plan_conversion, m)?)?;

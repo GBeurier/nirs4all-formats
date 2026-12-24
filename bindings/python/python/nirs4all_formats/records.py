@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from ._compat import _native, open_records
+from ._compat import _native, default_signal, open_records
 
 # Reserved metadata column prefix used to carry provenance / quality flags into
 # nirs4all SpectroDataset without colliding with sample metadata.
@@ -227,13 +227,26 @@ class SpectralRecordSet:
         return sorted(names)
 
     def default_signal(self) -> str:
-        names = self.signal_names()
-        if not names:
+        """Name of the signal that projections load when none is given.
+
+        A spectrum of the sample goes before its raw counts. A reference is the
+        answer only for a file that holds nothing else, such as a background
+        file. The rule is the one of the Rust core, for the whole record set.
+        """
+
+        outlines = {
+            (record.signal_type, name, array.signal_type, array.role)
+            for record in self.records
+            for name, array in record.signals.items()
+        }
+        if not outlines:
             raise ValueError("record set has no signals")
-        for preferred in ("absorbance", "reflectance", "transmittance", "signal"):
-            if preferred in names:
-                return preferred
-        return names[0]
+        return default_signal(
+            [
+                {"signal_type": main, "signals": {name: {"signal_type": kind, "role": role}}}
+                for main, name, kind, role in outlines
+            ]
+        )
 
     # ----- projection core ------------------------------------------------
     def _project(

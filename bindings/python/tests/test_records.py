@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-from nirs4all_formats import SpectralRecord, SpectralRecordSet, plan_conversion, write_records
+from nirs4all_formats import (
+    SpectralRecord,
+    SpectralRecordSet,
+    _compat,
+    open_recordset,
+    plan_conversion,
+    write_records,
+)
 
 
 def _record_2d() -> dict[str, Any]:
@@ -198,3 +207,30 @@ def test_supplied_records_require_valid_shape_and_schema() -> None:
     record["provenance"]["record_schema_version"] = "9.0.0"
     with pytest.raises(ValueError, match="unsupported record schema version '9.0.0'"):
         SpectralRecordSet.from_dicts([record])
+
+
+def test_default_signal_of_each_sample_is_the_expected_one() -> None:
+    root = Path(__file__).resolve().parents[3]
+    table = json.loads((root / "tests/fixtures/default_signals.json").read_text())
+    assert {path: open_recordset(root / path).default_signal() for path in table} == table
+
+
+def test_default_signal_through_the_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    recordset = SpectralRecordSet.from_dicts([_record_2d()])
+    calls: list[tuple[list[str], str]] = []
+
+    def run_reader(args: list[str], stdin: str) -> str:
+        calls.append((args, stdin))
+        return "intensity\n"
+
+    monkeypatch.setattr(_compat, "_native", None)
+    monkeypatch.setattr(_compat, "_run_rust_reader_command", run_reader)
+    assert recordset.default_signal() == "intensity"
+    signals = {"intensity": {"signal_type": "raw_counts", "role": "intensity"}}
+    assert calls[0][0] == ["default-signal"]
+    assert json.loads(calls[0][1]) == [{"signal_type": "raw_counts", "signals": signals}]
+
+
+def test_default_signal_needs_a_signal() -> None:
+    with pytest.raises(ValueError, match="no signals"):
+        SpectralRecordSet(records=()).default_signal()

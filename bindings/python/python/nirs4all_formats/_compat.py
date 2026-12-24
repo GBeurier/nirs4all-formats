@@ -209,6 +209,18 @@ def export_targets() -> dict[str, list[dict[str, Any]]]:
     return targets
 
 
+def default_signal(records: Sequence[Mapping[str, Any]]) -> str:
+    """Return the signal to load from ``records`` when the user names none.
+
+    Only ``signal_type`` and, for each of the ``signals``, ``signal_type`` and
+    ``role`` are read.
+    """
+
+    if _native is not None:
+        return str(_native.default_signal(list(records)))
+    return _run_rust_reader_command(["default-signal"], json.dumps(list(records))).strip()
+
+
 def write_records(
     records: Sequence[Mapping[str, Any]], target: str, **options: Any
 ) -> dict[str, Any]:
@@ -308,13 +320,14 @@ def _require_writer() -> ModuleType:
     return _native
 
 
-def _run_rust_reader_command(args: Sequence[str]) -> str:
+def _run_rust_reader_command(args: Sequence[str], stdin: str | None = None) -> str:
     command = _reader_command()
     process = subprocess.run(
         [*command, *args],
         check=False,
         capture_output=True,
         text=True,
+        input=stdin,
     )
     if process.returncode != 0:
         raise RuntimeError(

@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nirs4all_formats::{
-    export_targets as export_targets_native, open_bytes_with_options as open_bytes_native,
+    default_signal_of, export_targets as export_targets_native,
+    open_bytes_with_options as open_bytes_native,
     open_with_sidecars_and_options as open_with_sidecars_native,
     plan_conversion as plan_conversion_native, probe_bytes as probe_bytes_native,
     reader_catalog as reader_catalog_native, sidecar_requirements as sidecar_requirements_native,
     write_records as write_records_native, AppliedConversion, InMemorySidecars, PlanOptions,
-    SidecarResolver, SpectralRecord, WriteError, WriteLoss, WriteOptions,
+    RecordOutline, SidecarResolver, SpectralRecord, WriteError, WriteLoss, WriteOptions,
 };
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
@@ -203,6 +204,15 @@ pub fn open_with_sidecars(
     records
         .serialize(&js_serializer())
         .map_err(|err| JsError::new(&err.to_string()).into())
+}
+
+/// Name of the signal to load from `records`, the objects of one file returned
+/// by `openBytes`, when the user names none; `undefined` without any signal.
+#[wasm_bindgen(js_name = defaultSignal)]
+pub fn default_signal(records: JsValue) -> Result<Option<String>, JsValue> {
+    let records: Vec<RecordOutline> = serde_wasm_bindgen::from_value(records)
+        .map_err(|err| error_with_code(format!("invalid records: {err}"), "invalid_argument"))?;
+    Ok(default_signal_of(&records).map(str::to_string))
 }
 
 /// Export formats, software presets and the requirements of each format.

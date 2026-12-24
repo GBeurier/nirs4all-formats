@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nirs4all_formats::{
-    export_targets, open_path, plan_conversion, target_requirements, write_records, writer_catalog,
-    AxisKind, ConversionPlan, EvenAxis, PlanOptions, PlanStatus, Provenance, SignalType,
-    SourceFile, SpectralArray, SpectralAxis, SpectralRecord, WriteOptions, CONVERSIONS_KEY,
+    default_signal, export_targets, open_path, plan_conversion, target_requirements, write_records,
+    writer_catalog, AxisKind, ConversionPlan, EvenAxis, PlanOptions, PlanStatus, Provenance,
+    SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord, WriteOptions,
+    CONVERSIONS_KEY,
 };
 use serde_json::json;
 
@@ -845,4 +846,61 @@ fn aliasing_is_announced_only_for_coarser_grids() {
         .notes
         .iter()
         .any(|note| note.contains("alias")));
+}
+
+/// Expected default signal of every sample file with several signals; the
+/// Python and R tests read the same table.
+#[test]
+fn default_signal_of_each_sample_is_the_expected_one() {
+    let table = include_str!("../../../tests/fixtures/default_signals.json");
+    let table: BTreeMap<String, String> = serde_json::from_str(table).unwrap();
+    assert_eq!(table.len(), 55);
+    for (path, expected) in &table {
+        let records = sample(path.trim_start_matches("samples/"));
+        assert_eq!(default_signal(&records), Some(&**expected), "{path}");
+        // The planner of `convert` starts from the same signal, when it has one.
+        let source = plan(&records, None, json!({})).source_signal;
+        assert_eq!(source.as_deref().unwrap_or(expected), expected, "{path}");
+    }
+}
+
+#[test]
+fn default_signal_goes_from_the_optical_spectrum_to_the_reference() {
+    let of = |name: &str, kind| (name.to_string(), kind);
+    let mut signals = vec![
+        of("absorbance", SignalType::Absorbance),
+        of("reflectance", SignalType::Reflectance),
+        of("log_1_r", SignalType::Absorbance),
+        of("a_ratio", SignalType::Transmittance),
+        of("target", SignalType::Radiance),
+        of("signal", SignalType::Unknown),
+        of("processed", SignalType::Unknown),
+        of("counts", SignalType::RawCounts),
+        of("an_interferogram", SignalType::Interferogram),
+        of("dark", SignalType::RawCounts),
+        of("white_reference", SignalType::Reflectance),
+    ];
+    while !signals.is_empty() {
+        let arrays = signals
+            .iter()
+            .rev()
+            .map(|(name, kind)| (&**name, signal(&[1.0], "nm", &[1.0], kind.clone(), name)))
+            .collect();
+        let mut one = record(arrays, "test");
+        one.signal_type = SignalType::Radiance;
+        assert_eq!(default_signal(&[one]), Some(&*signals[0].0));
+        signals.remove(0);
+    }
+    assert_eq!(default_signal(&[]), None);
+}
+
+#[test]
+fn default_signal_is_one_for_records_that_differ() {
+    let counts = signal(&[1.0], "nm", &[1.0], SignalType::RawCounts, "counts");
+    let percent = signal(&[1.0], "nm", &[1.0], SignalType::Reflectance, "percent");
+    let records = [
+        record(vec![("counts", counts)], "test"),
+        record(vec![("percent", percent)], "test"),
+    ];
+    assert_eq!(default_signal(&records), Some("percent"));
 }

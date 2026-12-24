@@ -12,6 +12,7 @@ nirs4all-formats read-json --pixel 10,20 --pixel 11,21 path/to/cube.hdr
 nirs4all-formats read-json --pixels-file pixels.txt path/to/cube.hdr
 nirs4all-formats scan path/to/directory
 nirs4all-formats scan path/to/directory --max-depth 2 --include-unsupported --json
+nirs4all-formats read-json path/to/file | nirs4all-formats default-signal
 nirs4all-formats targets
 nirs4all-formats convert path/to/file --to jcamp-dx --out exported/
 ```
@@ -35,6 +36,9 @@ summary on stderr, and a structured JSON payload when `--json` is set. Hidden
 entries and symlinks are skipped by default. The same surface is exposed
 natively to Python via `nirs4all_formats.walk_path(...)` and to R via
 `nirs4allformats_walk_path(...)`.
+
+`default-signal` reads JSON records from standard input and prints the name of
+the [default signal](DATA_MODEL.md#default-signal).
 
 `targets` prints the export formats and software presets as JSON. `convert`
 reads a file, writes it to a directory (created when missing) and prints a JSON report with

@@ -56,16 +56,8 @@ a homogeneous set of spectra. The object is a named list with:
 
 ### Signal selection
 
-When `signal` is `NULL` the channel is chosen per record in this order:
-
-1. when the record-level `signal_type` is `"raw_counts"` or `"single_beam"`, the
-   first present of `"absorbance"`, `"reflectance"`, `"transmittance"`;
-2. otherwise the first signal whose `signal_type` equals the record-level
-   `signal_type`;
-3. otherwise the first present of `"reflectance"`, `"absorbance"`,
-   `"transmittance"`, `"signal"`;
-4. otherwise the alphabetically first signal name.
-
+When `signal` is `NULL` one channel is chosen for the whole file, by the
+[default signal](../DATA_MODEL.md#default-signal) rule that every binding shares.
 Passing an explicit `signal` name selects that channel and errors if a record
 lacks it.
 
