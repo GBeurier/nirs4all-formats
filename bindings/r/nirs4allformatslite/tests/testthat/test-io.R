@@ -44,6 +44,15 @@ test_that("flat dataset rejects mixed spectral identities", {
                "different signal types")
 })
 
+test_that("the default is the computed spectrum, not the instrument reference", {
+  path <- sample_path("samples/bruker_opus/test_spectra.0")
+  dataset <- nirs4allformats_open_dataset(path)
+  expect_equal(dataset$signal_type, "reflectance")
+  expect_equal(dataset$x, nirs4allformats_open_dataset(path, signal = "reflectance")$x)
+  reference <- nirs4allformats_open_dataset(path, signal = "reference_spectrum")
+  expect_equal(reference$signal_type, "single_beam")
+})
+
 test_that("probe_path returns candidate readers", {
   probes <- nirs4allformats_probe_path(sample_path("samples/csv_tsv/synthetic_nirs.csv"))
   expect_true(length(probes) >= 1L)

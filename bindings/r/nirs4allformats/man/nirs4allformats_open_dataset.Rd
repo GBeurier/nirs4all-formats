@@ -48,8 +48,11 @@ the JSON the core returns.
 
 When \code{signal} is \code{NULL} the channel is chosen per record in this order:
 \enumerate{
-\item the first signal whose \code{signal_type} equals the record-level
-\code{signal_type};
+\item when the record-level \code{signal_type} is \code{"raw_counts"} or
+\code{"single_beam"}, the first present of \code{"absorbance"},
+\code{"reflectance"}, \code{"transmittance"};
+\item otherwise the first signal whose \code{signal_type} equals the
+record-level \code{signal_type};
 \item otherwise the first present of \code{"reflectance"}, \code{"absorbance"},
 \code{"transmittance"}, \code{"signal"};
 \item otherwise the alphabetically first signal name.

@@ -58,10 +58,13 @@ a homogeneous set of spectra. The object is a named list with:
 
 When `signal` is `NULL` the channel is chosen per record in this order:
 
-1. the first signal whose `signal_type` equals the record-level `signal_type`;
-2. otherwise the first present of `"reflectance"`, `"absorbance"`,
+1. when the record-level `signal_type` is `"raw_counts"` or `"single_beam"`, the
+   first present of `"absorbance"`, `"reflectance"`, `"transmittance"`;
+2. otherwise the first signal whose `signal_type` equals the record-level
+   `signal_type`;
+3. otherwise the first present of `"reflectance"`, `"absorbance"`,
    `"transmittance"`, `"signal"`;
-3. otherwise the alphabetically first signal name.
+4. otherwise the alphabetically first signal name.
 
 Passing an explicit `signal` name selects that channel and errors if a record
 lacks it.

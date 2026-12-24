@@ -80,8 +80,11 @@ nirs4allformats_open_records <- function(path, rows = NULL, cols = NULL,
 #' @section Signal selection:
 #' When `signal` is `NULL` the channel is chosen per record in this order:
 #' \enumerate{
-#'   \item the first signal whose `signal_type` equals the record-level
-#'     `signal_type`;
+#'   \item when the record-level `signal_type` is `"raw_counts"` or
+#'     `"single_beam"`, the first present of `"absorbance"`, `"reflectance"`,
+#'     `"transmittance"`;
+#'   \item otherwise the first signal whose `signal_type` equals the
+#'     record-level `signal_type`;
 #'   \item otherwise the first present of `"reflectance"`, `"absorbance"`,
 #'     `"transmittance"`, `"signal"`;
 #'   \item otherwise the alphabetically first signal name.
@@ -828,6 +831,12 @@ nirs4allformats_select_signal <- function(record, requested = NULL) {
     return(list(name = requested, payload = signals[[requested]]))
   }
   preferred <- record$signal_type
+  # The type of a record can be the one of its reference: a computed spectrum
+  # goes before raw counts and single beams.
+  computed <- intersect(c("absorbance", "reflectance", "transmittance"), names(signals))
+  if (length(computed) > 0 && preferred %in% c("raw_counts", "single_beam")) {
+    return(list(name = computed[[1]], payload = signals[[computed[[1]]]]))
+  }
   for (name in names(signals)) {
     if (identical(signals[[name]]$signal_type, preferred)) {
       return(list(name = name, payload = signals[[name]]))

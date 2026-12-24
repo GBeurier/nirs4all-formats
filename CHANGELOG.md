@@ -17,6 +17,9 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
   would round, as ENVI reads already do. 2^53 + 1 was read as 2^53. An HDF5
   column beside the spectra is left out with a warning that names it. A MATLAB
   variable that the spectra do not need does not refuse the file.
+- R: `nirs4allformats_open_dataset()` gave the instrument reference of a Bruker
+  OPUS file that holds a reflectance spectrum. It now gives the reflectance, as
+  Python does. No other sample file changes.
 
 ## [0.5.0] - 2026-12-10
 
