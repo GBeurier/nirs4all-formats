@@ -865,6 +865,22 @@ fn default_signal_of_each_sample_is_the_expected_one() {
 }
 
 #[test]
+fn default_signal_accepts_a_type_that_is_not_in_the_list() {
+    let records = json!([{
+        "signal_type": "fluorescence",
+        "signals": {
+            "dark": {"signal_type": "fluorescence", "role": "dark"},
+            "emission": {"signal_type": "fluorescence", "role": "sample"},
+        },
+    }]);
+    let records: Vec<nirs4all_formats::RecordOutline> = serde_json::from_value(records).unwrap();
+    assert_eq!(
+        nirs4all_formats::default_signal_of(&records),
+        Some("emission")
+    );
+}
+
+#[test]
 fn default_signal_goes_from_the_optical_spectrum_to_the_reference() {
     let of = |name: &str, kind| (name.to_string(), kind);
     let mut signals = vec![

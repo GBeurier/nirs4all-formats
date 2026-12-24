@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::SpectralRecord;
 
@@ -62,14 +63,23 @@ pub fn is_calibration(name: &str, role: &str) -> bool {
 #[derive(Clone, Debug, Deserialize)]
 pub struct RecordOutline {
     pub signals: BTreeMap<String, SignalOutline>,
+    #[serde(deserialize_with = "any_type")]
     pub signal_type: SignalType,
 }
 
 /// Type and role of one signal of a [`RecordOutline`].
 #[derive(Clone, Debug, Deserialize)]
 pub struct SignalOutline {
+    #[serde(deserialize_with = "any_type")]
     pub signal_type: SignalType,
     pub role: String,
+}
+
+/// Records built by hand may name a type that is not in the list.
+fn any_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SignalType, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    let known = SignalType::deserialize(name.into_deserializer());
+    Ok(known.unwrap_or_else(|_: serde::de::value::Error| SignalType::Unknown))
 }
 
 /// The signal to load from the records of one file when the user names none.

@@ -231,6 +231,16 @@ def test_default_signal_through_the_command_line(monkeypatch: pytest.MonkeyPatch
     assert json.loads(calls[0][1]) == [{"signal_type": "raw_counts", "signals": signals}]
 
 
+@pytest.mark.parametrize("kind", ["fluorescence", "Absorbance"])
+def test_default_signal_accepts_a_type_that_is_not_in_the_list(kind: str) -> None:
+    record = _record_2d()
+    record["signal_type"] = kind
+    for signal in record["signals"].values():
+        signal["signal_type"] = kind
+    recordset = SpectralRecordSet.from_dicts([record])
+    assert recordset.default_signal() == next(iter(record["signals"]))
+
+
 def test_default_signal_needs_a_signal() -> None:
     with pytest.raises(ValueError, match="no signals"):
         SpectralRecordSet(records=()).default_signal()
