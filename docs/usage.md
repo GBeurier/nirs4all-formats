@@ -65,6 +65,9 @@ Multi-dimensional signals (cubes, maps, time series) also project to
 ## 4. Export to other software
 
 ```python
+from pathlib import Path
+
+Path("exported").mkdir(exist_ok=True)                 # the folder must exist
 nio.convert_path("spectrum.0", "omnic", "exported")   # or "galactic-spc", "xlsx", ...
 ```
 

@@ -100,9 +100,12 @@ nirs4all-formats convert set.csv --to galactic-spc --multi --out exported/
 ```
 
 ```python
+from pathlib import Path
+
 import nirs4all_formats as nio
 
 nio.export_targets()
+Path("exported").mkdir(exist_ok=True)   # the folder must exist
 nio.convert_path("spectrum.0", "omnic", "exported")
 output = nio.write_records(nio.open_records("set.csv"), "xlsx", signal="signal")
 output["files"], output["losses"]
