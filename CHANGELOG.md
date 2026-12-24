@@ -4,7 +4,7 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
-## [0.5.1] - Unreleased
+## [0.6.0] - Unreleased
 
 ### Changed
 

@@ -1,6 +1,6 @@
 # Public operations
 
-Package 0.4.x uses spectral record schema 0.2.0 and C ABI 0.3.0. Select a reader by probing the supplied content and logical name. Readers compiled into a build depend on its features. A read returns one or more records with native axes, units, quality and source identities. Persisting and materializing these records are separate operations.
+Package 0.6.x uses spectral record schema 0.2.0 and C ABI 0.3.0. Select a reader by probing the supplied content and logical name. Readers compiled into a build depend on its features. A read returns one or more records with native axes, units, quality and source identities. Persisting and materializing these records are separate operations.
 
 | Host | Discovery and reading | Cubes | Exports and other operations |
 | --- | --- | --- | --- |
