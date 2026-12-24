@@ -6,6 +6,11 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## [0.5.1] - Unreleased
 
+### Added
+
+- Release tags build the browser files `nirs4all-formats-browser-web-*` and their
+  receipt and attach them to the GitHub Release. They were added by hand before.
+
 ### Fixed
 
 - NumPy, MATLAB and HDF5 reads refuse a 64-bit integer that double precision

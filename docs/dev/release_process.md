@@ -12,7 +12,7 @@ below.
 
 The authoritative build workflow is [`.github/workflows/release.yml`](../../.github/workflows/release.yml);
 per-surface publishers live in `release-crates.yml`, `release-npm.yml`,
-`release-r.yml`, and `release-source.yml`.
+`release-browser.yml`, `release-r.yml`, and `release-source.yml`.
 
 ## Single source of truth
 
@@ -46,6 +46,7 @@ bumps **independently** from the Rust semver — see
 | Rust crates | `nirs4all-formats-core`, `nirs4all-formats`, `nirs4all-formats-capi`, `nirs4all-formats-cli` | crates.io | **Automated** — `release-crates.yml` publishes leaf-first. | push tag `v*` (non-pre-release) + `CARGO_REGISTRY_TOKEN` |
 | R | `nirs4allformats` / `nirs4allformats.lite` | R-universe / GitHub Release (CRAN deferred) | **Build CI-automated** — `release-r.yml` installs, smokes, builds and attaches source tarballs. R-universe builds from Git once registered; CRAN submission is a manual web form. | tag push attaches the tarballs |
 | JS / WASM | `@nirs4all/formats-wasm` | npm | **Automated** — `release-npm.yml` builds the nodejs package, smokes it and publishes with provenance. | push tag `v*` (non-pre-release) + `NPM_TOKEN` |
+| Browser WASM | `nirs4all-formats-browser-web-*` + `nirs4all-formats-browser-web.provenance.json` | GitHub Release | **Automated** — `release-browser.yml` (pinned wasm-pack and Rust toolchain, source-path remapping, receipt of `scripts/stage_browser_release.py`, Node smoke, keyless provenance). A manual run on a tag gives the same files as a workflow artifact and writes no Release | push tag `v*` (non-pre-release) |
 | Source + provenance | — | GitHub Release | **Automated** — `release-source.yml` (reproducible git-archive tar.gz + zip, CycloneDX SBOM, `SHA256SUMS`, keyless Sigstore provenance) | push tag `v*` (non-pre-release) |
 
 ## Exact release artifacts — what each binding ships, and where to upload it
@@ -69,6 +70,7 @@ they are downloadable from one place.
 > published on the GitHub Release.
 | R `nirs4allformats` / `nirs4allformats.lite` | R-universe / GitHub Release | **`nirs4allformats_<version>.tar.gz`** and **`nirs4allformats.lite_<version>.tar.gz`** | **Automated to the Release**; R-universe builds from Git once registered |
 | JS / WASM `@nirs4all/formats-wasm` | npm | the staged `pkg-node/` package (via `npm publish`) | **Automated** — `release-npm.yml` (needs `NPM_TOKEN`) |
+| Browser WASM | GitHub Release | the wasm-pack `web` target as `nirs4all-formats-browser-web-<file>` (`nirs4all_formats_wasm.js`, `.d.ts`, `_bg.wasm`, `_bg.wasm.d.ts`, `package.json`, `snippets/`; nested paths flattened with `__`) plus the `nirs4all.owner-browser-release.v1` receipt that nirs4all-web pins | **Automated** — `release-browser.yml` |
 | Source + provenance | GitHub Release | `nirs4all-formats-<version>-src.tar.gz` · `…-src.zip` · `nirs4all-formats-<version>.cdx.json` (SBOM) · `SHA256SUMS` | **Automated** — `release-source.yml` |
 
 Public source archives are built with `git archive`. `.gitattributes` excludes

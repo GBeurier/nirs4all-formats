@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: CECILL-2.1 OR AGPL-3.0-or-later
+# Browser (wasm-pack `web` target) build attached to every release tag, as in
+# nirs4all-io.
+#
+# nirs4all-web stages the browser payload from GitHub Release assets, not from
+# the npm package (which carries the `nodejs` target):
+#   nirs4all-formats-browser-web-<generated file, "/" -> "__">
+# and the receipt nirs4all-formats-browser-web.provenance.json
+# (schema nirs4all.owner-browser-release.v1: source identity, build recipe and
+# the size/SHA-256/URL of every asset).
+#
+# Trigger: tag push v*.*.* (attach gated on a non-rc tag), or workflow_dispatch
+# on a branch or a tag (`gh workflow run release-browser.yml --ref vX.Y.Z`):
+# the files are then only a workflow artifact, no Release is written.
+name: release-browser
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so the browser bytes do not drift with the runner's toolchain.
+  # wasm-pack fetches the wasm-bindgen CLI matching the locked crate and its
+  # own pinned wasm-opt.
+  WASM_PACK_VERSION: "0.15.0"
+  RUST_TOOLCHAIN: "1.96.0"
+
+jobs:
+  browser-package:
+    runs-on: ubuntu-22.04
+    outputs:
+      ver: ${{ steps.meta.outputs.ver }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the tag object anchors the receipt
+          persist-credentials: false
+
+      - name: Resolve version and verify the release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          # Single source of truth: [workspace.package] version in root Cargo.toml.
+          VER=$(sed -nE '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p}' Cargo.toml | head -n1)
+          test -n "$VER"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VER" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $VER"
+            exit 1
+          fi
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+
+      - name: Configure reproducible Rust paths
+        run: |
+          set -euo pipefail
+          remap="--remap-path-prefix=$(dirname "$GITHUB_WORKSPACE")=/usr/src"
+          remap="$remap --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/usr/local/cargo"
+          remap="$remap --remap-path-prefix=$(rustc --print sysroot)=/usr/local/rustup"
+          {
+            echo "RUSTFLAGS=$remap"
+            echo "CARGO_INCREMENTAL=0"
+            echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)"
+          } >> "$GITHUB_ENV"
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+        with:
+          version: v${{ env.WASM_PACK_VERSION }}
+
+      - name: Derive the WASM Cargo lock from the workspace lock
+        # bindings/wasm/Cargo.lock is not committed. Starting from the tagged
+        # workspace lock keeps the versions the release was tested with; cargo
+        # only adds the few crates the binding needs on top.
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          cp Cargo.lock bindings/wasm/Cargo.lock
+          cargo metadata --manifest-path bindings/wasm/Cargo.toml --format-version 1 > /dev/null
+          cargo metadata --manifest-path bindings/wasm/Cargo.toml --locked --format-version 1 > /dev/null
+
+      - name: Build the browser module (wasm-pack, web target)
+        run: wasm-pack build bindings/wasm --target web --release -- --locked
+
+      - name: Stage the Release assets and receipt
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VER: ${{ steps.meta.outputs.ver }}
+          DRY_RUN: ${{ github.ref_type != 'tag' && '--dry-run' || '' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/stage_browser_release.py bindings/wasm/pkg dist-browser \
+            --version "$VER" --tag "v$VER" \
+            --wasm-pack "$WASM_PACK_VERSION" --run-url "$RUN_URL" ${DRY_RUN}
+          if grep -alE '/(home|Users)/[^/]+/' dist-browser/*; then
+            echo "::error::these files contain build paths of the runner"
+            exit 1
+          fi
+          ls -la dist-browser
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Smoke-test the browser module
+        # The web target needs no bundler: instantiate the exact staged files
+        # under Node, at the paths the receipt gives them.
+        env:
+          VER: ${{ steps.meta.outputs.ver }}
+        run: |
+          set -euo pipefail
+          smoke="$(mktemp -d "${RUNNER_TEMP}/formats-browser.XXXXXX")"
+          SMOKE="$smoke" node --input-type=module -e '
+            import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+            import { dirname, join } from "node:path";
+            const { SMOKE, VER } = process.env;
+            const receipt = JSON.parse(await readFile("dist-browser/nirs4all-formats-browser-web.provenance.json", "utf8"));
+            for (const [name, { asset }] of Object.entries(receipt.files)) {
+              await mkdir(dirname(join(SMOKE, name)), { recursive: true });
+              await copyFile(join("dist-browser", asset), join(SMOKE, name));
+            }
+            await writeFile(join(SMOKE, "package.json"), JSON.stringify({ type: "module", private: true }));
+            const module = await import(join(SMOKE, "nirs4all_formats_wasm.js"));
+            await module.default({ module_or_path: await readFile(join(SMOKE, "nirs4all_formats_wasm_bg.wasm")) });
+            const features = module.features();
+            if (module.version() !== VER || !features.hdf5 || !features.matlab || !features.parquet) throw new Error("browser module failed to initialise");
+            console.log(`browser module ${VER}`);
+          '
+
+      - name: Upload artifact (always, for manual runs / inspection)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nirs4all-formats-browser-web-${{ steps.meta.outputs.ver }}
+          path: dist-browser/
+          if-no-files-found: error
+
+  attach:
+    needs: browser-package
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write       # attach the assets to the Release
+      id-token: write       # keyless Sigstore provenance (OIDC)
+      attestations: write   # actions/attest-* records
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nirs4all-formats-browser-web-${{ needs.browser-package.outputs.ver }}
+          path: dist-browser
+
+      - name: Attest build provenance for the browser assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist-browser/*
+
+      - name: Upload to the matching Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          files: dist-browser/*
+          fail_on_unmatched_files: true
