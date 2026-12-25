@@ -51,7 +51,8 @@ and every other dimension into samples. Without `signal` they load
 
 - `to_numpy(signal=None, feature_dim="x")`: `(X[n_samples, n_features], axis)`;
 - `to_pandas(signal=None)`: wide DataFrame — metadata + reserved
-  `nirs4all_formats.*` provenance columns + `x_<axis>` columns;
+  `nirs4all_formats.*` provenance columns + `x_<axis>` columns. A second point
+  at the same coordinate, from another detector, is `x_<axis>#1`;
 - `to_polars(signal=None)`: same wide table as `to_pandas`, as a polars
   DataFrame (the backend nirs4all's `SpectroDataset.metadata()` uses);
 - `to_pandas_long()`: loss-minimising long frame, one row per

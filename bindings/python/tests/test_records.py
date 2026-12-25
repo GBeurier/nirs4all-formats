@@ -123,6 +123,37 @@ def test_to_polars_matches_pandas_columns() -> None:
     assert pldf["coord_y"].to_list() == [10.0, 20.0]
 
 
+def test_wide_tables_keep_every_point_of_a_repeated_wavelength() -> None:
+    pytest.importorskip("pandas")
+    pytest.importorskip("polars")
+    record = _record_2d()
+    signal = record["signals"]["intensity"]
+    signal.update(shape=[6], dims=["x"], coords={})
+
+    def names(axis: list[float]) -> list[str]:
+        signal["axis"]["values"] = axis
+        rs = SpectralRecordSet.from_dicts([record])
+        frame = rs.to_pandas()
+        assert frame.iloc[0, -6:].tolist() == rs.to_numpy()[0][0].tolist() == signal["values"]
+        assert list(rs.to_polars().columns) == list(frame.columns)
+        assert rs.to_sklearn().feature_names == list(frame.columns[-6:])
+        return list(frame.columns[-6:])
+
+    # Two detectors measure at 975.6 and 1000; six digits do not separate 1234.561 and 1234.562.
+    signal["axis"]["order"] = "non_monotonic"
+    assert names([975.6, 1000, 975.6, 1000, 1234.561, 1234.562]) == [
+        "x_975.6",
+        "x_1000",
+        "x_975.6#1",
+        "x_1000#1",
+        "x_1234.561",
+        "x_1234.562",
+    ]
+    # Names that were distinct do not change.
+    signal["axis"]["order"] = "ascending"
+    assert names([900, 975.6, 1000, 1234.567, 1300, 1400])[3] == "x_1234.57"
+
+
 def test_to_xarray_when_available() -> None:
     xr = pytest.importorskip("xarray")
     rs = SpectralRecordSet.from_dicts([_record_2d()])

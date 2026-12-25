@@ -135,3 +135,14 @@ test_that("raw reads validate cube options and accept an empty sidecar map", {
   expect_error(nirs4allformats_open_with_sidecars(name, bytes, single_record = TRUE),
                "does not support read options")
 })
+
+test_that("a wide table names both points of a repeated wavelength", {
+  ds <- structure(
+    list(x = matrix(1:4, 1), wavelengths = c(1000, 1005, 1000, 1005),
+         sample_ids = "a", targets = data.frame(row.names = 1)),
+    class = "nirs4allformats_dataset"
+  )
+  df <- as.data.frame(ds)
+  expect_equal(names(df)[-1], c("x_1000", "x_1005", "x_1000#1", "x_1005#1"))
+  expect_equal(unlist(df[-1], use.names = FALSE), 1:4)
+})

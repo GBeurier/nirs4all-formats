@@ -270,7 +270,8 @@ as.matrix.nirs4allformats_dataset <- function(x, ...) {
 #' objects. Returns a wide table whose first column is `sample_id`, followed by
 #' any target columns, followed by one spectral column per wavelength. Spectral
 #' columns are named `x_<wavelength>` (the axis value formatted without
-#' scientific notation).
+#' scientific notation). The next point at the same wavelength is
+#' `x_<wavelength>#1`.
 #'
 #' @param x An `nirs4allformats_dataset` from [nirs4allformats_open_dataset()].
 #' @param row.names Ignored; present for S3 method signature compatibility.
@@ -296,7 +297,8 @@ as.data.frame.nirs4allformats_dataset <- function(x, row.names = NULL, optional 
     out <- cbind(out, x$targets)
   }
   spectral <- as.data.frame(x$x, optional = TRUE, stringsAsFactors = FALSE)
-  names(spectral) <- paste0("x_", format(x$wavelengths, trim = TRUE, scientific = FALSE))
+  labels <- paste0("x_", format(x$wavelengths, trim = TRUE, scientific = FALSE))
+  names(spectral) <- make.unique(labels, sep = "#")
   cbind(out, spectral)
 }
 

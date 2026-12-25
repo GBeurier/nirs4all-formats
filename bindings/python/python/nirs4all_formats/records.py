@@ -15,6 +15,7 @@ fail with a clear report when records disagree on the feature axis.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import import_module
@@ -30,6 +31,22 @@ from ._compat import _native, default_signal, open_records
 # nirs4all SpectroDataset without colliding with sample metadata.
 _RESERVED = "nirs4all_formats."
 _NIRS4ALL_UNITS = {"cm-1", "nm", "none", "text", "index"}
+
+
+def _axis_labels(axis: NDArray[np.float64]) -> list[str]:
+    """One distinct name per point: ``x_975.6``, then ``x_975.6#1`` for the next point at 975.6."""
+
+    values = axis.tolist()
+    labels = [f"x_{value:g}" for value in values]
+    shared = Counter(labels)
+    seen: Counter[str] = Counter()
+    for index, value in enumerate(values):
+        if shared[labels[index]] > 1:
+            # Six digits may not separate two coordinates.
+            label = f"x_{np.format_float_positional(value, trim='-')}"
+            labels[index] = f"{label}#{seen[label]}" if seen[label] else label
+            seen[label] += 1
+    return labels
 
 
 def _validate_record_dicts(payload: Sequence[Mapping[str, Any]]) -> None:
@@ -401,8 +418,8 @@ class SpectralRecordSet:
         )
         for name, values in self._targets().items():
             table[name] = [values[i] for i in record_index]
-        for col, coord in enumerate(axis):
-            table[f"x_{float(coord):g}"] = x[:, col].tolist()
+        for col, label in enumerate(_axis_labels(axis)):
+            table[label] = x[:, col].tolist()
         return table
 
     def to_pandas(self, *, signal: str | None = None, feature_dim: str = "x") -> Any:
@@ -450,7 +467,7 @@ class SpectralRecordSet:
             data=x,
             target=y,
             target_name=target_name,
-            feature_names=[f"x_{float(v):g}" for v in axis],
+            feature_names=_axis_labels(axis),
             wavelengths=axis,
             sample_ids=[m["sample_id"] for m in meta],
         )

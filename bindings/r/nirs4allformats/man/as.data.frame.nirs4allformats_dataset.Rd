@@ -24,7 +24,8 @@ and \code{x_<wavelength>} spectral columns.
 objects. Returns a wide table whose first column is \code{sample_id}, followed by
 any target columns, followed by one spectral column per wavelength. Spectral
 columns are named \code{x_<wavelength>} (the axis value formatted without
-scientific notation).
+scientific notation). The next point at the same wavelength is
+\verb{x_<wavelength>#1}.
 }
 \examples{
 \dontrun{
