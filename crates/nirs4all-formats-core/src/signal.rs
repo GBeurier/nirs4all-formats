@@ -78,8 +78,9 @@ pub struct SignalOutline {
 /// Records built by hand may name a type that is not in the list.
 fn any_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SignalType, D::Error> {
     let name = String::deserialize(deserializer)?;
-    let known = SignalType::deserialize(name.into_deserializer());
-    Ok(known.unwrap_or_else(|_: serde::de::value::Error| SignalType::Unknown))
+    let known: Result<_, serde::de::value::Error> =
+        SignalType::deserialize(name.into_deserializer());
+    Ok(known.unwrap_or(SignalType::Unknown))
 }
 
 /// The signal to load from the records of one file when the user names none.
