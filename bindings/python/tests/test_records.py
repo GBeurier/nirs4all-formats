@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -233,12 +234,11 @@ def test_default_signal_through_the_command_line(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.parametrize("kind", ["fluorescence", "Absorbance"])
 def test_default_signal_accepts_a_type_that_is_not_in_the_list(kind: str) -> None:
-    record = _record_2d()
-    record["signal_type"] = kind
-    for signal in record["signals"].values():
-        signal["signal_type"] = kind
-    recordset = SpectralRecordSet.from_dicts([record])
-    assert recordset.default_signal() == next(iter(record["signals"]))
+    # The import of dictionaries refuses such a type. A record that is changed or built by hand may have it.
+    record = SpectralRecordSet.from_dicts([_record_2d()]).records[0]
+    signals = {name: replace(signal, signal_type=kind) for name, signal in record.signals.items()}
+    recordset = SpectralRecordSet(records=(replace(record, signals=signals, signal_type=kind),))
+    assert recordset.default_signal() == next(iter(signals))
 
 
 def test_default_signal_needs_a_signal() -> None:
