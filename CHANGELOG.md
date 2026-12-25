@@ -21,6 +21,13 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
   `signal="dark_reference"`.
 - `convert` and the conversion plan no longer start from the calibration curve
   of an Avantes `.IRR8` file.
+- `to_pandas()` and `to_polars()` keep every point of a spectrum. A field
+  spectrometer measures some wavelengths with two detectors: the table kept one
+  column for both, with the value of the second detector. The second column is now
+  `x_975.6#1`. An SVC `.sig` file with its detector overlap gives 1024 columns, not
+  1022 or 1023, so fit a model on the shorter table again. `to_sklearn()` and the R
+  data frame use the same suffix. Columns that six digits do not separate now show
+  all their digits. No other name changes.
 
 ### Added
 
