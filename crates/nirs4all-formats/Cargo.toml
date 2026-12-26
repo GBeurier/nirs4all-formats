@@ -31,9 +31,9 @@ nirs4all-formats-core.workspace = true
 arrow-array = { version = "60.1.0", optional = true }
 arrow-schema = { version = "60.1.0", optional = true }
 bytes = { version = "1", optional = true }
-calamine = { version = "0.39", features = ["dates"] }
+calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, optional = true, features = ["alloc"] }
-cfb = "0.16.0"
+cfb = "0.17.0"
 flate2 = "1.1.5"
 hdf5-reader = { package = "nirs4all-hdf5-reader", version = "=0.9.3-nirs4all.1", path = "../../vendor/hdf5-reader", optional = true }
 matfile = { version = "0.5.0", optional = true }
@@ -42,7 +42,7 @@ parquet = { version = "60.1.0", optional = true, default-features = false, featu
 # `parquet/zstd` delegates to the `zstd` crate; force `no_asm` so the codec can
 # be compiled for wasm32 instead of trying to include x86 assembly objects.
 zstd = { version = "0.14", optional = true, default-features = false, features = ["no_asm"] }
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 rds2rust = { version = "0.3.0", optional = true }
 serde.workspace = true
 # Exact decimal-to-double parsing: JSON readers return the value written in the file.
