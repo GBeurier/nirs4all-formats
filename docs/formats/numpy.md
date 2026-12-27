@@ -53,11 +53,11 @@ Python scientific stack. Especially useful for the Python binding round-trip.
 ## Arrays without spectra
 
 In Rust, `read_arrays(name, bytes, max_decoded_bytes)` gives every array of a `.npy`,
-`.npz` or [`.mat`](matlab.md) file with its name, its shape and its numbers, row by row.
+`.npz` or [`.mat`](matlab.md) file with its name, its shape and its numbers or texts, row by row.
 Nothing says which array holds spectra, wavelengths or targets: the caller chooses.
-Booleans and whole numbers keep their nature. An array of text, complex numbers, objects
-or dates, or with a whole number that double precision would round, has the reason in
-place of its numbers, and the others are still read.
+Booleans and whole numbers keep their nature. An array of complex numbers, objects or
+dates, of bytes that are no UTF-8 text, or with a whole number that double precision would
+round, has the reason in place of its values, and the others are still read.
 
 ## Limitations & known gaps
 

@@ -11,7 +11,7 @@ pub mod signal;
 pub mod sniff;
 pub mod xlsx_cells;
 
-pub use arrays::{ArrayFile, ArrayFormat, ArrayNumbers, FileArray, NumberKind};
+pub use arrays::{ArrayFile, ArrayFormat, ArrayNumbers, ArrayValues, FileArray, NumberKind};
 pub use error::{Error, Result};
 pub use model::{
     AxisKind, AxisOrder, Provenance, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,

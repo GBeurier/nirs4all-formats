@@ -19,10 +19,12 @@ mod arrays;
 // Excluded readers recognize known inputs and report the required feature.
 #[cfg(not(all(feature = "fmt-hdf5", feature = "fmt-matlab", feature = "fmt-parquet")))]
 mod excluded_stubs;
-#[cfg(feature = "fmt-hdf5")]
+#[cfg(any(feature = "fmt-hdf5", feature = "mat-arrays"))]
 mod hdf5_helpers;
 mod labelled_matrix;
-#[cfg(feature = "fmt-matlab")]
+#[cfg(feature = "mat-arrays")]
+mod mat5;
+#[cfg(feature = "mat-arrays")]
 mod matlab_arrays;
 mod util;
 

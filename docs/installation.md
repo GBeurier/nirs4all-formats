@@ -54,6 +54,7 @@ cargo build -p nirs4all-formats --no-default-features \
 | Feature | Default | Adds |
 |---|---|---|
 | `fmt-hdf5` | on | HDF5, NetCDF, Allotrope ADF, FGI XML+HDF5 (pure-Rust HDF5 stack) |
+| `mat-arrays` | on | `read_arrays` on MATLAB files, without records of spectra (part of `fmt-matlab`) |
 | `fmt-matlab` | on | MATLAB v5 / v7.3 and prospectr RData (**requires `fmt-hdf5`**) |
 | `fmt-parquet` | on | Arrow / Parquet tables |
 | `fmt-openspecy` | on | OpenSpecy RDS spectroscopy objects |

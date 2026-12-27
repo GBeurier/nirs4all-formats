@@ -71,10 +71,13 @@ target vector.
 ## Arrays without spectra
 
 In Rust, `read_arrays(name, bytes, max_decoded_bytes)` gives every variable of a `.mat`
-file of MATLAB 4, 5 to 7 or 7.3 with its name, its shape and its numbers, row by row,
-without a guess about spectra. See [NumPy](numpy.md#arrays-without-spectra). Cell arrays,
-structures, sparse matrices, text and complex numbers have the reason in place of their
-numbers. The records above are not made from a file of MATLAB 4.
+file of MATLAB 4, 5 to 7 or 7.3 with its name, its shape and its numbers or texts, row by row,
+without a guess about spectra. See [NumPy](numpy.md#arrays-without-spectra). An array of
+characters gives one text for each row, without the spaces at its end, and a cell array of
+texts one for each cell. Other cell arrays, structures, objects (as string arrays), sparse
+matrices and complex numbers have the reason in place of their values. The feature
+`mat-arrays`, part of `fmt-matlab`, is enough. The records above are not made from a file of
+MATLAB 4.
 
 ## Limitations & known gaps
 

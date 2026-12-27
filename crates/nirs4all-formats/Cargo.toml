@@ -12,14 +12,16 @@ repository.workspace = true
 default = ["formats-all"]
 # Convenience meta-feature enabling every reader.
 formats-all = ["fmt-hdf5", "fmt-matlab", "fmt-parquet", "fmt-openspecy"]
+# `read_arrays` on MATLAB files. NumPy files need no feature.
+mat-arrays = ["dep:hdf5-reader"]
 # HDF5/NetCDF-backed readers (Hdf5, NetCDF, Allotrope ADF, FGI XML+HDF5).
 # Required by `fmt-matlab` because MATLAB v7.3 files are HDF5 containers.
 # `chrono` powers the ARM MFRSR `time:units` epoch parsing.
-fmt-hdf5 = ["dep:hdf5-reader", "dep:netcdf-reader", "dep:chrono"]
+fmt-hdf5 = ["dep:hdf5-reader", "hdf5-reader/default", "dep:netcdf-reader", "dep:chrono"]
 # MATLAB MAT v5 + v7.3 and prospectr RData (xz-encoded R workspaces).
 # Pure-Rust deps only (lzma-rs, not the C liblzma `xz2`) so it cross-compiles
 # to wasm32 — every reader is available in the browser build.
-fmt-matlab = ["dep:matfile", "dep:lzma-rs", "dep:rds2rust", "fmt-hdf5"]
+fmt-matlab = ["dep:matfile", "dep:lzma-rs", "dep:rds2rust", "fmt-hdf5", "mat-arrays"]
 # Apache Parquet tables produced by NIRS pipelines.
 fmt-parquet = ["dep:parquet", "dep:zstd", "dep:arrow-array", "dep:arrow-schema", "dep:bytes"]
 # OpenSpecy Raman/(FT)IR spectra saved as R `.rds` (gzip/XDR), decoded with the
@@ -35,7 +37,7 @@ calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, optional = true, features = ["alloc"] }
 cfb = "0.16.0"
 flate2 = "1.1.5"
-hdf5-reader = { package = "nirs4all-hdf5-reader", version = "=0.9.3-nirs4all.2", path = "../../vendor/hdf5-reader", optional = true }
+hdf5-reader = { package = "nirs4all-hdf5-reader", version = "=0.9.3-nirs4all.2", path = "../../vendor/hdf5-reader", default-features = false, optional = true }
 matfile = { version = "0.5.0", optional = true }
 netcdf-reader = { package = "nirs4all-netcdf-reader", version = "=0.9.3-nirs4all.2", path = "../../vendor/netcdf-reader", optional = true }
 parquet = { version = "60.1.0", optional = true, default-features = false, features = ["arrow", "snap", "zstd"] }

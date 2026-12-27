@@ -1,7 +1,7 @@
 //! HDF5/NetCDF in-memory open helpers that wire the [`SidecarResolver`] into
 //! `hdf5-reader`'s `ExternalFileResolver` / `ExternalLinkResolver` slots.
 //!
-//! Gated by `feature = "fmt-hdf5"`.
+//! Gated by `feature = "fmt-hdf5"` or `"mat-arrays"`.
 
 use std::path::PathBuf;
 use std::sync::Arc;

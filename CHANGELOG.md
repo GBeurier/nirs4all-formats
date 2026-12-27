@@ -32,8 +32,10 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 ### Added
 
 - Rust: `read_arrays` gives the arrays of a `.npy`, `.npz` or `.mat` file (MATLAB 4, 5 to 7
-  and 7.3) with their names, shapes and exact numbers, without a guess about spectra. An array
-  of text or complex numbers says why it has no numbers, and does not stop the others.
+  and 7.3) with their names, shapes and exact numbers or texts, without a guess about spectra.
+  A MATLAB cell array of texts is read too. Another array, as of complex numbers, says why it is
+  not read, and does not stop the others. The feature `mat-arrays` reads MATLAB files for this
+  function alone, without the other dependencies of `fmt-matlab`.
 - NumPy arrays in Fortran order, and those of 16 bits, are read. They were refused.
 - Release tags build the browser files `nirs4all-formats-browser-web-*` and their
   receipt and attach them to the GitHub Release. They were added by hand before.

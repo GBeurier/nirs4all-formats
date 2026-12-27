@@ -8,15 +8,18 @@ use zip::ZipArchive;
 
 use super::numpy::read_npy_array;
 
+/// The memory of a text, without its characters.
+pub(super) const TEXT_SIZE: usize = size_of::<String>();
+
 /// Read every array of a `.npy`, `.npz` or `.mat` file (MATLAB 4, 5 to 7 and 7.3).
 ///
-/// An array without numbers, as text or complex numbers, has the reason in place of its numbers,
-/// and does not stop the others. `max_decoded_bytes` is the most memory that the numbers can take:
+/// An array of neither numbers nor texts, as complex numbers, has the reason in place of its values,
+/// and does not stop the others. `max_decoded_bytes` is the most memory that the values can take:
 /// the caller decides it, since a compressed file can hold much more than its size.
 ///
 /// # Errors
 /// When the file is damaged, is no such file, or needs more than `max_decoded_bytes`. MATLAB
-/// files need the feature `fmt-matlab`.
+/// files need the feature `mat-arrays`.
 pub fn read_arrays(name: &Path, bytes: &[u8], max_decoded_bytes: u64) -> Result<ArrayFile> {
     let format = ArrayFormat::of(name).ok_or_else(|| Error::UnsupportedFormat {
         path: name.to_path_buf(),
@@ -28,12 +31,12 @@ pub fn read_arrays(name: &Path, bytes: &[u8], max_decoded_bytes: u64) -> Result<
     let arrays = match format {
         ArrayFormat::Npy => vec![read_npy_array(String::new(), bytes, &mut allowance)?],
         ArrayFormat::Npz => npz_arrays(bytes, &mut allowance)?,
-        #[cfg(feature = "fmt-matlab")]
+        #[cfg(feature = "mat-arrays")]
         ArrayFormat::Mat => super::matlab_arrays::mat_arrays(bytes, &mut allowance)?,
-        #[cfg(not(feature = "fmt-matlab"))]
+        #[cfg(not(feature = "mat-arrays"))]
         ArrayFormat::Mat => {
             return Err(Error::InvalidRecord(
-                "this build does not read MATLAB files (the feature 'fmt-matlab' is off)".into(),
+                "this build does not read MATLAB files (the feature 'mat-arrays' is off)".into(),
             ))
         }
     };
@@ -57,7 +60,7 @@ fn npz_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>>
             arrays.push(FileArray {
                 name,
                 shape: Vec::new(),
-                numbers: Err("it is no NumPy array".to_string()),
+                values: Err("it is no NumPy array".to_string()),
             });
             continue;
         };
@@ -67,7 +70,7 @@ fn npz_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>>
     Ok(arrays)
 }
 
-/// What is left of the memory that the caller gives to the numbers of a file.
+/// What is left of the memory that the caller gives to the values of a file.
 #[derive(Clone)]
 pub(super) struct Allowance {
     maximum: u64,
@@ -82,20 +85,20 @@ impl Allowance {
         ))
     }
 
-    /// Take the memory of the numbers of an array, before they are read.
-    pub(super) fn take(&mut self, shape: &[usize]) -> Result<()> {
-        let numbers = shape
+    /// Take the memory of the values of an array, of `size` bytes each, before they are read.
+    pub(super) fn take(&mut self, shape: &[usize], size: usize) -> Result<()> {
+        let values = shape
             .iter()
-            .try_fold(8_u64, |size, length| size.checked_mul(*length as u64));
-        self.left = numbers
+            .try_fold(size as u64, |size, length| size.checked_mul(*length as u64));
+        self.left = values
             .and_then(|size| self.left.checked_sub(size))
             .ok_or_else(|| self.exceeded())?;
         Ok(())
     }
 
-    /// Decompress an array, up to the memory that is left. Its numbers then take their own.
+    /// Decompress an array, up to the memory that is left. Its values then take their own.
     pub(super) fn read(&self, content: impl Read) -> Result<Vec<u8>> {
-        // The header of an array of no numbers also needs some bytes.
+        // The header of an array of no values also needs some bytes.
         let most = self.left.saturating_add(64 * 1024);
         let mut bytes = Vec::new();
         content
@@ -109,8 +112,8 @@ impl Allowance {
     }
 }
 
-/// Put numbers that are stored column by column, as in Fortran and MATLAB, row by row.
-pub(super) fn row_by_row(values: Vec<f64>, shape: &[usize]) -> Vec<f64> {
+/// Put values that are stored column by column, as in Fortran and MATLAB, row by row.
+pub(super) fn row_by_row<T: Clone>(values: Vec<T>, shape: &[usize]) -> Vec<T> {
     if values.is_empty() || shape.iter().filter(|length| **length > 1).count() < 2 {
         return values;
     }
@@ -121,7 +124,7 @@ pub(super) fn row_by_row(values: Vec<f64>, shape: &[usize]) -> Vec<f64> {
     let (mut index, mut place) = (vec![0; shape.len()], 0);
     let mut rows = Vec::with_capacity(values.len());
     while rows.len() < values.len() {
-        rows.push(values[place]);
+        rows.push(values[place].clone());
         for axis in (0..shape.len()).rev() {
             index[axis] += 1;
             place += steps[axis];

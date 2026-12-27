@@ -1,11 +1,13 @@
-//! The arrays of `.npy`, `.npz` and `.mat` files: names, shapes and exact numbers.
+//! The arrays of `.npy`, `.npz` and `.mat` files: names, shapes, exact numbers and texts.
 //!
 //! The expected values come from NumPy, SciPy and h5py, or are written by hand.
 
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use nirs4all_formats::{read_arrays, ArrayFile, ArrayFormat, FileArray, NumberKind};
+use nirs4all_formats::{
+    read_arrays, ArrayFile, ArrayFormat, ArrayNumbers, ArrayValues, FileArray, NumberKind,
+};
 use zip::write::SimpleFileOptions;
 
 fn read(name: &str, bytes: &[u8]) -> Result<ArrayFile, String> {
@@ -31,8 +33,18 @@ fn array(descr: &str, fortran: &str, shape: &str, content: &[u8]) -> FileArray {
 
 /// The shape, the kind and the numbers of an array.
 fn content(array: &FileArray) -> (Vec<usize>, NumberKind, Vec<f64>) {
-    let numbers = array.numbers.clone().unwrap();
-    (array.shape.clone(), numbers.kind, numbers.values)
+    match array.values.clone().unwrap() {
+        ArrayValues::Numbers(ArrayNumbers { kind, values }) => (array.shape.clone(), kind, values),
+        ArrayValues::Texts(texts) => panic!("{} holds texts: {texts:?}", array.name),
+    }
+}
+
+/// The shape and the texts of an array.
+fn texts(array: &FileArray) -> (Vec<usize>, Vec<String>) {
+    match array.values.clone().unwrap() {
+        ArrayValues::Texts(texts) => (array.shape.clone(), texts),
+        ArrayValues::Numbers(numbers) => panic!("{} holds numbers: {numbers:?}", array.name),
+    }
 }
 
 fn bytes_of<const N: usize>(values: &[[u8; N]]) -> Vec<u8> {
@@ -88,13 +100,35 @@ fn numpy_numbers_keep_their_shape_order_and_kind() {
 }
 
 #[test]
+fn numpy_texts_are_those_that_were_saved() {
+    let wide = |text: &str| -> Vec<u8> {
+        let codes = text
+            .chars()
+            .map(|character| (character as u32).to_be_bytes());
+        codes.collect::<Vec<_>>().concat()
+    };
+    // Column by column. Only the zeros that fill a text go.
+    let stored = wide("a\0 é\0\0€ ");
+    assert_eq!(
+        texts(&array(">U2", "True", "(2, 2)", &stored)),
+        (vec![2, 2], ["a", "", " é", "€ "].map(String::from).to_vec())
+    );
+    assert_eq!(
+        texts(&array("|S3", "False", "(2,)", "low\u{e9}\0".as_bytes())),
+        (vec![2], vec!["low".to_string(), "é".to_string()])
+    );
+    let latin = array("|S1", "False", "(2,)", b"\xe8\xe9").values;
+    assert_eq!(latin, Err("it holds bytes that are no UTF-8 text".into()));
+}
+
+#[test]
 fn numpy_arrays_without_exact_numbers_say_why() {
     let refused =
-        |descr: &str, content: &[u8]| array(descr, "False", "(1,)", content).numbers.unwrap_err();
+        |descr: &str, content: &[u8]| array(descr, "False", "(1,)", content).values.unwrap_err();
     let above = ((1_i64 << 53) + 1).to_le_bytes();
     assert!(refused("<i8", &above).contains("9007199254740993"));
     assert_eq!(refused("<c16", &[0; 16]), "it holds complex numbers");
-    assert_eq!(refused("<U1", &[97, 0, 0, 0]), "it holds text, not numbers");
+    assert_eq!(refused("<U0", &[]), "its NumPy type <U0 is not read");
     assert_eq!(refused("|O", &[]), "its NumPy type |O is not read");
     assert_eq!(
         refused("<M8[D]", &[0; 8]),
@@ -135,7 +169,8 @@ fn an_npz_file_gives_its_arrays_in_order_and_within_the_limit() {
         (ArrayFormat::Npz, vec!["y", "ids", "notes.txt"])
     );
     assert_eq!(content(&read.arrays[0]).2, vec![0.0; 50_000]);
-    assert_eq!(read.arrays[2].numbers, Err("it is no NumPy array".into()));
+    assert_eq!(texts(&read.arrays[1]), (vec![0], vec![]));
+    assert_eq!(read.arrays[2].values, Err("it is no NumPy array".into()));
     assert!(file.len() < 4_000);
     let error = read_arrays(Path::new("a.npz"), &file, 300_000).unwrap_err();
     assert!(error.to_string().contains("maximum 300000"), "{error}");
@@ -148,13 +183,13 @@ fn another_file_is_refused() {
         .contains("unsupported format"));
 }
 
-#[cfg(not(feature = "fmt-matlab"))]
+#[cfg(not(feature = "mat-arrays"))]
 #[test]
 fn a_matlab_file_names_the_feature_that_is_off() {
-    assert!(read("a.mat", b"").unwrap_err().contains("fmt-matlab"));
+    assert!(read("a.mat", b"").unwrap_err().contains("mat-arrays"));
 }
 
-#[cfg(feature = "fmt-matlab")]
+#[cfg(feature = "mat-arrays")]
 mod matlab {
     use super::*;
 
@@ -190,11 +225,38 @@ mod matlab {
     }
 
     #[test]
-    fn a_text_beside_a_matrix_does_not_stop_the_file() {
+    fn texts_are_the_rows_of_characters_and_the_cells_of_scipy() {
+        for name in [
+            "teststringarray_4.2c_SOL2.mat",
+            "teststringarray_7.4_GLNX86.mat",
+        ] {
+            let words = ["one", "two", "three"].map(String::from).to_vec();
+            assert_eq!(texts(&fixture(name).arrays[0]), (vec![3], words), "{name}");
+        }
         let file = fixture("big_endian.mat");
+        assert_eq!(content(&file.arrays[0]).2, [2.0, 3.0, 3.0, 4.0]);
+        let words = ["hello", "world"].map(String::from).to_vec();
+        assert_eq!(texts(&file.arrays[1]), (vec![2, 1], words));
+    }
+
+    #[test]
+    fn matlab_7_3_gives_the_texts_of_its_rows_and_cells() {
+        let file = fixture("texts_7.3.mat");
         let named = |name: &str| file.arrays.iter().find(|array| array.name == name).unwrap();
-        assert_eq!(content(named("floats")).2, [2.0, 3.0, 3.0, 4.0]);
-        assert_eq!(named("strings").numbers, Err("it is a cell array".into()));
+        assert_eq!(
+            texts(named("rows")),
+            (vec![3], ["low", "é€", " high"].map(String::from).to_vec())
+        );
+        assert_eq!(
+            texts(named("cells")),
+            (
+                vec![2, 2],
+                ["low", "", "high ", "é"].map(String::from).to_vec()
+            )
+        );
+        let refused = |name: &str| named(name).values.clone().unwrap_err();
+        assert!(refused("mixed").contains("cell array"));
+        assert!(refused("string").contains("cellstr()"));
     }
 
     #[test]
@@ -218,20 +280,19 @@ mod matlab {
 
     #[test]
     fn matlab_4_reads_each_storage_and_refuses_what_is_no_matrix() {
-        let numbers = |bytes: &[u8]| read("a.mat", bytes).unwrap().arrays.remove(0).numbers;
+        let first = |bytes: &[u8]| read("a.mat", bytes).unwrap().arrays.remove(0);
+        let refused = |bytes: &[u8]| first(bytes).values.unwrap_err();
         let small = bytes_of(&[1_i16, -2, 3, 4].map(i16::to_le_bytes));
-        let read_back = numbers(&matlab4(30, 2, 2, 0, &small)).unwrap();
-        assert_eq!(read_back.kind, NumberKind::Integer);
-        assert_eq!(read_back.values, [1.0, 3.0, -2.0, 4.0]);
-        assert!(numbers(&matlab4(0, 1, 1, 1, &[0; 16]))
-            .unwrap_err()
-            .contains("complex"));
-        assert!(numbers(&matlab4(51, 1, 1, 0, &[97]))
-            .unwrap_err()
-            .contains("text"));
-        assert!(numbers(&matlab4(2, 1, 3, 0, &[0; 24]))
-            .unwrap_err()
-            .contains("full()"));
+        assert_eq!(
+            content(&first(&matlab4(30, 2, 2, 0, &small))),
+            (vec![2, 2], NumberKind::Integer, vec![1.0, 3.0, -2.0, 4.0])
+        );
+        assert!(refused(&matlab4(0, 1, 1, 1, &[0; 16])).contains("complex"));
+        assert_eq!(
+            texts(&first(&matlab4(51, 2, 2, 0, b"ab\xe9 "))),
+            (vec![2], vec!["aé".to_string(), "b".to_string()])
+        );
+        assert!(refused(&matlab4(2, 1, 3, 0, &[0; 24])).contains("full()"));
         assert!(read("a.mat", &matlab4(0, 9, 9, 0, &[0; 8]))
             .unwrap_err()
             .contains("damaged"));

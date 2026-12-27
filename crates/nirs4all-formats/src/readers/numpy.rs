@@ -3,13 +3,13 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use nirs4all_formats_core::{
-    ArrayNumbers, AxisKind, Confidence, Error, FileArray, FormatProbe, NumberKind, Provenance,
+    ArrayNumbers, ArrayValues, AxisKind, Confidence, Error, FileArray, FormatProbe, NumberKind, Provenance,
     Result, SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
 };
 use serde_json::json;
 use zip::ZipArchive;
 
-use crate::readers::arrays::{reason, row_by_row, Allowance};
+use crate::readers::arrays::{reason, row_by_row, Allowance, TEXT_SIZE};
 use crate::readers::util::IntoF64;
 use crate::Reader;
 
@@ -333,41 +333,48 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
     })
 }
 
-/// One array with the name `name`, of any shape. Only the numbers of its content are read.
+/// One array with the name `name`, of any shape: its numbers or its texts.
 pub(super) fn read_npy_array(
     name: String,
     bytes: &[u8],
     allowance: &mut Allowance,
 ) -> Result<FileArray> {
     let header = parse_npy_header(bytes)?;
-    let kind = match DType::parse(&header.descr) {
-        Ok(DType::Numeric { kind, .. }) => Ok(match kind {
-            'b' => NumberKind::Boolean,
-            'f' => NumberKind::Float,
-            _ => NumberKind::Integer,
-        }),
-        Ok(DType::String { .. }) => Err("it holds text, not numbers".to_string()),
+    let values = match DType::parse(&header.descr) {
+        Ok(dtype) => {
+            match dtype {
+                DType::Numeric { .. } => allowance.take(&header.shape, 8)?,
+                DType::String { width, .. } => {
+                    allowance.take(&header.shape, width.saturating_add(TEXT_SIZE))?;
+                }
+            }
+            match decode_npy_data(&dtype, &header, &bytes[header.content..]) {
+                Ok(NpyData::Numeric(values)) => Ok(ArrayValues::Numbers(ArrayNumbers {
+                    kind: dtype.number_kind(),
+                    values,
+                })),
+                // Two texts that differ by such a byte would be the same one.
+                Ok(NpyData::Strings(texts))
+                    if matches!(dtype, DType::String { unicode: false, .. })
+                        && texts
+                            .iter()
+                            .any(|text| text.contains(char::REPLACEMENT_CHARACTER)) =>
+                {
+                    Err("it holds bytes that are no UTF-8 text".to_string())
+                }
+                Ok(NpyData::Strings(texts)) => Ok(ArrayValues::Texts(texts)),
+                Err(error) => Err(reason(error)),
+            }
+        }
         Err(_) if header.descr.trim_start_matches(['<', '>', '=', '|']).starts_with('c') => {
             Err("it holds complex numbers".to_string())
         }
         Err(_) => Err(format!("its NumPy type {} is not read", header.descr)),
     };
-    if kind.is_ok() {
-        allowance.take(&header.shape)?;
-    }
-    let numbers = kind.and_then(|kind| {
-        let content = &bytes[header.content..];
-        let read = DType::parse(&header.descr)
-            .and_then(|dtype| decode_npy_data(&dtype, &header, content));
-        match read.map_err(reason)? {
-            NpyData::Numeric(values) => Ok(ArrayNumbers { kind, values }),
-            NpyData::Strings(_) => Err("it holds text, not numbers".to_string()),
-        }
-    });
     Ok(FileArray {
         name,
         shape: header.shape,
-        numbers,
+        values,
     })
 }
 
@@ -508,8 +515,7 @@ fn decode_npy_data(dtype: &DType, header: &NpyHeader, payload: &[u8]) -> Result<
             unicode,
             endian,
         } => {
-            let bytes_per_value = if unicode { width * 4 } else { width };
-            let expected = count * bytes_per_value;
+            let expected = count.checked_mul(width).ok_or_else(too_large)?;
             if payload.len() < expected {
                 return Err(Error::InvalidRecord(format!(
                     "NumPy string payload has {} bytes; expected {expected}",
@@ -517,7 +523,7 @@ fn decode_npy_data(dtype: &DType, header: &NpyHeader, payload: &[u8]) -> Result<
                 )));
             }
             let values = payload[..expected]
-                .chunks_exact(bytes_per_value)
+                .chunks_exact(width)
                 .map(|chunk| {
                     if unicode {
                         decode_unicode_string(chunk, endian)
@@ -526,7 +532,11 @@ fn decode_npy_data(dtype: &DType, header: &NpyHeader, payload: &[u8]) -> Result<
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(NpyData::Strings(values))
+            Ok(NpyData::Strings(if header.fortran_order {
+                row_by_row(values, &header.shape)
+            } else {
+                values
+            }))
         }
         DType::Numeric {
             kind,
@@ -598,17 +608,26 @@ impl DType {
                 width,
                 endian,
             }),
-            ('S', _) => Ok(DType::String {
+            ('S', 1..) => Ok(DType::String {
                 width,
                 unicode: false,
                 endian,
             }),
-            ('U', _) => Ok(DType::String {
-                width,
+            // Four bytes for each character.
+            ('U', 1..) => Ok(DType::String {
+                width: width.checked_mul(4).ok_or_else(|| unsupported_dtype(descr))?,
                 unicode: true,
                 endian,
             }),
             _ => Err(unsupported_dtype(descr)),
+        }
+    }
+
+    fn number_kind(&self) -> NumberKind {
+        match self {
+            DType::Numeric { kind: 'b', .. } => NumberKind::Boolean,
+            DType::Numeric { kind: 'f', .. } => NumberKind::Float,
+            _ => NumberKind::Integer,
         }
     }
 }
@@ -677,21 +696,18 @@ fn decode_unicode_string(chunk: &[u8], endian: Endian) -> Result<String> {
                 u32::from_le_bytes(item.try_into().expect("unicode width"))
             }
         };
-        if codepoint == 0 {
-            continue;
-        }
         let ch = char::from_u32(codepoint).ok_or_else(|| {
             Error::InvalidRecord(format!("invalid NumPy unicode codepoint: {codepoint}"))
         })?;
         out.push(ch);
     }
-    Ok(out.trim().to_string())
+    // NumPy fills a text with zeros.
+    Ok(out.trim_end_matches('\0').to_string())
 }
 
 fn decode_byte_string(chunk: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(chunk)
-        .trim_matches(char::from(0))
-        .trim()
+        .trim_end_matches('\0')
         .to_string())
 }
 
@@ -736,7 +752,7 @@ fn string_vector(array: &NpyArray) -> Result<Vec<String>> {
         ));
     };
     match array.shape.as_slice() {
-        [_] => Ok(values.clone()),
+        [_] => Ok(values.iter().map(|text| text.trim().to_string()).collect()),
         shape => Err(Error::InvalidRecord(format!(
             "NumPy string vector shape {shape:?} is not 1D"
         ))),
