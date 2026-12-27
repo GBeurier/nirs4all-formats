@@ -68,6 +68,14 @@ target vector.
 | Indian Pines cube + `_gt.mat` | Experimental (local-only) | One record per pixel, generated band index. |
 | Arbitrary MATLAB structs / RData objects | Planned | Generic heterogeneous structures not yet mapped. |
 
+## Arrays without spectra
+
+In Rust, `read_arrays(name, bytes, max_decoded_bytes)` gives every variable of a `.mat`
+file of MATLAB 4, 5 to 7 or 7.3 with its name, its shape and its numbers, row by row,
+without a guess about spectra. See [NumPy](numpy.md#arrays-without-spectra). Cell arrays,
+structures, sparse matrices, text and complex numbers have the reason in place of their
+numbers. The records above are not made from a file of MATLAB 4.
+
 ## Limitations & known gaps
 
 - Unscrambler labelled exports preserve row/column labels and missing values,

@@ -21,11 +21,14 @@ pub use nirs4all_formats_core::xlsx_cells::{
     XLSX_CELLS_VERSION,
 };
 pub use nirs4all_formats_core::{
-    default_signal, default_signal_of, AxisKind, AxisOrder, Confidence, Error, FormatProbe,
-    Provenance, RecordOutline, Result, SidecarResolver, SignalOutline, SignalType, SourceFile,
-    SpectralArray, SpectralAxis, SpectralRecord, RECORD_SCHEMA_VERSION,
+    default_signal, default_signal_of, ArrayFile, ArrayFormat, ArrayNumbers, AxisKind, AxisOrder,
+    Confidence, Error, FileArray, FormatProbe, NumberKind, Provenance, RecordOutline, Result,
+    SidecarResolver, SignalOutline, SignalType, SourceFile, SpectralArray, SpectralAxis,
+    SpectralRecord, RECORD_SCHEMA_VERSION,
 };
-pub use readers::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};
+pub use readers::{
+    array_format, open_envi_scene, read_arrays, read_envi_calibration, EnviCalibration, EnviScene,
+};
 pub use registry::{
     builtin_probes, open_bytes, open_bytes_with_options, open_path, open_path_with_options,
     open_with_sidecars, open_with_sidecars_and_options, probe_bytes, probe_path, reader_catalog,

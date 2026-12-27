@@ -15,9 +15,10 @@ Python scientific stack. Especially useful for the Python binding round-trip.
 ## File structure
 
 - **`.npy`** — detected by the NumPy magic (`\x93NUMPY`). The reader decodes
-  v1/v2/v3 headers, C-order arrays of numeric dtypes (`f4`/`f8`/`i*`/`u*`) and
+  v1/v2/v3 headers, C-order and Fortran-order arrays of numeric dtypes
+  (`f2`/`f4`/`f8`/`i*`/`u*`) and
   fixed-width byte (`S*`) / Unicode (`U*`) string arrays; little- and big-endian
-  are both handled. Fortran-order arrays are refused.
+  are both handled.
 - **`.npz`** — detected by the ZIP magic (`PK\x03\x04`) plus extension. The
   canonical members are `X.npy` (spectra matrix, rows = samples; required),
   `wavelengths.npy` (optional axis), `y.npy` (optional target vector) and
@@ -46,15 +47,24 @@ Python scientific stack. Especially useful for the Python binding round-trip.
 | `.npz` with `X` + `wavelengths` | Supported | `nm` wavelength axis. |
 | `.npz` with optional `y` / `sample_ids` | Supported | Target `y` and string identifiers. |
 | `.npy`/`.npz` string arrays (`S*` / `U*`) | Supported | Decoded for `sample_ids` only. |
-| Fortran-order arrays | Detected / refused | Refused with an explicit error. |
+| Fortran-order arrays | Supported | Read row by row, like the others. |
 | Non-numeric spectra arrays | Detected / refused | Refused with an explicit error. |
+
+## Arrays without spectra
+
+In Rust, `read_arrays(name, bytes, max_decoded_bytes)` gives every array of a `.npy`,
+`.npz` or [`.mat`](matlab.md) file with its name, its shape and its numbers, row by row.
+Nothing says which array holds spectra, wavelengths or targets: the caller chooses.
+Booleans and whole numbers keep their nature. An array of text, complex numbers, objects
+or dates, or with a whole number that double precision would round, has the reason in
+place of its numbers, and the others are still read.
 
 ## Limitations & known gaps
 
 - Bare `.npy` matrices carry no axis or metadata, so they get a generated index
   axis; companion metadata files for a standalone `.npy` matrix are not read.
-- The spectra array must be 1D or 2D and numeric; higher-rank, object and
-  Fortran-order arrays are refused rather than guessed.
+- The spectra array must be 1D or 2D and numeric; higher-rank and object
+  arrays are refused rather than guessed.
 - Signal type is always `Unknown` because the array format does not record
   absorbance/reflectance/etc.
 

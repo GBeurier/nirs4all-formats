@@ -15,12 +15,15 @@ macro_rules! register_readers {
     (@reader $module:ident :: $reader:ident) => { &$module::$reader };
 }
 
+mod arrays;
 // Excluded readers recognize known inputs and report the required feature.
 #[cfg(not(all(feature = "fmt-hdf5", feature = "fmt-matlab", feature = "fmt-parquet")))]
 mod excluded_stubs;
 #[cfg(feature = "fmt-hdf5")]
 mod hdf5_helpers;
 mod labelled_matrix;
+#[cfg(feature = "fmt-matlab")]
+mod matlab_arrays;
 mod util;
 
 register_readers! {
@@ -89,4 +92,5 @@ register_readers! {
     svc_sig => SvcSigReader,
 }
 
+pub use arrays::{array_format, read_arrays};
 pub use envi_sli::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};

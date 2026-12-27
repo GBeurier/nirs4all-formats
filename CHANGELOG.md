@@ -31,6 +31,10 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ### Added
 
+- Rust: `read_arrays` gives the arrays of a `.npy`, `.npz` or `.mat` file (MATLAB 4, 5 to 7
+  and 7.3) with their names, shapes and exact numbers, without a guess about spectra. An array
+  of text or complex numbers says why it has no numbers, and does not stop the others.
+- NumPy arrays in Fortran order, and those of 16 bits, are read. They were refused.
 - Release tags build the browser files `nirs4all-formats-browser-web-*` and their
   receipt and attach them to the GitHub Release. They were added by hand before.
 
@@ -40,6 +44,10 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
   would round, as ENVI reads already do. 2^53 + 1 was read as 2^53. An HDF5
   column beside the spectra is left out with a warning that names it. A MATLAB
   variable that the spectra do not need does not refuse the file.
+- A MATLAB 5 to 7 file with several compressed variables is read whatever their sizes. It
+  was refused when the size of one was no multiple of eight.
+- The files of MATLAB 7.4 in version 7.3 are read. The bundled `nirs4all-hdf5-reader`
+  0.9.3-nirs4all.2 fixes the layout of their arrays.
 
 ## [0.5.0] - 2026-12-10
 

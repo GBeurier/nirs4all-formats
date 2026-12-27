@@ -3,12 +3,13 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use nirs4all_formats_core::{
-    AxisKind, Confidence, Error, FormatProbe, Provenance, Result, SignalType, SourceFile,
-    SpectralArray, SpectralAxis, SpectralRecord,
+    ArrayNumbers, AxisKind, Confidence, Error, FileArray, FormatProbe, NumberKind, Provenance,
+    Result, SignalType, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,
 };
 use serde_json::json;
 use zip::ZipArchive;
 
+use crate::readers::arrays::{reason, row_by_row, Allowance};
 use crate::readers::util::IntoF64;
 use crate::Reader;
 
@@ -311,7 +312,70 @@ enum NpyData {
     Strings(Vec<String>),
 }
 
+/// What comes before the content of an array.
+struct NpyHeader {
+    descr: String,
+    fortran_order: bool,
+    shape: Vec<usize>,
+    content: usize,
+}
+
 fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
+    let header = parse_npy_header(bytes)?;
+    let dtype = DType::parse(&header.descr)?;
+    if matches!(dtype, DType::Numeric { kind: 'b', .. }) {
+        return Err(unsupported_dtype(&header.descr));
+    }
+    let data = decode_npy_data(&dtype, &header, &bytes[header.content..])?;
+    Ok(NpyArray {
+        shape: header.shape,
+        data,
+    })
+}
+
+/// One array with the name `name`, of any shape. Only the numbers of its content are read.
+pub(super) fn read_npy_array(
+    name: String,
+    bytes: &[u8],
+    allowance: &mut Allowance,
+) -> Result<FileArray> {
+    let header = parse_npy_header(bytes)?;
+    let kind = match DType::parse(&header.descr) {
+        Ok(DType::Numeric { kind, .. }) => Ok(match kind {
+            'b' => NumberKind::Boolean,
+            'f' => NumberKind::Float,
+            _ => NumberKind::Integer,
+        }),
+        Ok(DType::String { .. }) => Err("it holds text, not numbers".to_string()),
+        Err(_) if header.descr.trim_start_matches(['<', '>', '=', '|']).starts_with('c') => {
+            Err("it holds complex numbers".to_string())
+        }
+        Err(_) => Err(format!("its NumPy type {} is not read", header.descr)),
+    };
+    if kind.is_ok() {
+        allowance.take(&header.shape)?;
+    }
+    let numbers = kind.and_then(|kind| {
+        let content = &bytes[header.content..];
+        let read = DType::parse(&header.descr)
+            .and_then(|dtype| decode_npy_data(&dtype, &header, content));
+        match read.map_err(reason)? {
+            NpyData::Numeric(values) => Ok(ArrayNumbers { kind, values }),
+            NpyData::Strings(_) => Err("it holds text, not numbers".to_string()),
+        }
+    });
+    Ok(FileArray {
+        name,
+        shape: header.shape,
+        numbers,
+    })
+}
+
+fn unsupported_dtype(descr: &str) -> Error {
+    Error::InvalidRecord(format!("NumPy dtype {descr} is not supported"))
+}
+
+fn parse_npy_header(bytes: &[u8]) -> Result<NpyHeader> {
     if bytes.len() < 10 || !bytes.starts_with(b"\x93NUMPY") {
         return Err(Error::InvalidRecord("NumPy NPY magic missing".to_string()));
     }
@@ -353,14 +417,13 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray> {
     let header = String::from_utf8_lossy(&bytes[data_offset..data_offset + header_len]);
     let descr = parse_header_string(&header, "descr")?;
     let fortran_order = parse_header_bool(&header, "fortran_order")?;
-    if fortran_order {
-        return Err(Error::InvalidRecord(
-            "NumPy Fortran-order arrays are not supported yet".to_string(),
-        ));
-    }
     let shape = parse_header_shape(&header)?;
-    let data = decode_npy_data(&descr, &shape, &bytes[data_offset + header_len..])?;
-    Ok(NpyArray { shape, data })
+    Ok(NpyHeader {
+        descr,
+        fortran_order,
+        shape,
+        content: data_offset + header_len,
+    })
 }
 
 fn parse_header_string(header: &str, key: &str) -> Result<String> {
@@ -381,7 +444,7 @@ fn parse_header_bool(header: &str, key: &str) -> Result<bool> {
 fn parse_header_shape(header: &str) -> Result<Vec<usize>> {
     let value = parse_header_value(header, "shape")?;
     let trimmed = value.trim().trim_start_matches('(').trim_end_matches(')');
-    let shape = trimmed
+    trimmed
         .split(',')
         .filter_map(|part| {
             let part = part.trim();
@@ -392,11 +455,7 @@ fn parse_header_shape(header: &str) -> Result<Vec<usize>> {
             }
         })
         .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::InvalidRecord(format!("invalid NumPy shape: {value}")))?;
-    if shape.is_empty() {
-        return Err(Error::InvalidRecord("NumPy shape is empty".to_string()));
-    }
-    Ok(shape)
+        .map_err(|_| Error::InvalidRecord(format!("invalid NumPy shape: {value}")))
 }
 
 fn parse_header_value(header: &str, key: &str) -> Result<String> {
@@ -436,13 +495,14 @@ fn parse_header_value(header: &str, key: &str) -> Result<String> {
     Ok(value.trim().to_string())
 }
 
-fn decode_npy_data(descr: &str, shape: &[usize], payload: &[u8]) -> Result<NpyData> {
-    let count = shape
+fn decode_npy_data(dtype: &DType, header: &NpyHeader, payload: &[u8]) -> Result<NpyData> {
+    let too_large = || Error::InvalidRecord("NumPy shape overflows".to_string());
+    let count = header
+        .shape
         .iter()
         .try_fold(1usize, |acc, value| acc.checked_mul(*value))
-        .ok_or_else(|| Error::InvalidRecord("NumPy shape overflows".to_string()))?;
-    let dtype = DType::parse(descr)?;
-    match dtype {
+        .ok_or_else(too_large)?;
+    match *dtype {
         DType::String {
             width,
             unicode,
@@ -473,7 +533,7 @@ fn decode_npy_data(descr: &str, shape: &[usize], payload: &[u8]) -> Result<NpyDa
             width,
             endian,
         } => {
-            let expected = count * width;
+            let expected = count.checked_mul(width).ok_or_else(too_large)?;
             if payload.len() < expected {
                 return Err(Error::InvalidRecord(format!(
                     "NumPy numeric payload has {} bytes; expected {expected}",
@@ -483,6 +543,9 @@ fn decode_npy_data(descr: &str, shape: &[usize], payload: &[u8]) -> Result<NpyDa
             let mut values = Vec::with_capacity(count);
             for chunk in payload[..expected].chunks_exact(width) {
                 values.push(decode_numeric_value(kind, width, endian, chunk)?);
+            }
+            if header.fortran_order {
+                values = row_by_row(values, &header.shape);
             }
             Ok(NpyData::Numeric(values))
         }
@@ -529,25 +592,23 @@ impl DType {
             .as_str()
             .parse::<usize>()
             .map_err(|_| Error::InvalidRecord(format!("invalid NumPy dtype width: {descr}")))?;
-        match kind {
-            'f' | 'i' | 'u' => Ok(DType::Numeric {
+        match (kind, width) {
+            ('f', 2 | 4 | 8) | ('i' | 'u', 1 | 2 | 4 | 8) | ('b', 1) => Ok(DType::Numeric {
                 kind,
                 width,
                 endian,
             }),
-            'S' => Ok(DType::String {
+            ('S', _) => Ok(DType::String {
                 width,
                 unicode: false,
                 endian,
             }),
-            'U' => Ok(DType::String {
+            ('U', _) => Ok(DType::String {
                 width,
                 unicode: true,
                 endian,
             }),
-            _ => Err(Error::InvalidRecord(format!(
-                "NumPy dtype {descr} is not supported"
-            ))),
+            _ => Err(unsupported_dtype(descr)),
         }
     }
 }
@@ -555,6 +616,13 @@ impl DType {
 fn decode_numeric_value(kind: char, width: usize, endian: Endian, chunk: &[u8]) -> Result<f64> {
     let little = !matches!(endian, Endian::Big);
     match (kind, width, little) {
+        ('b', 1, _) => Ok(f64::from(u8::from(chunk[0] != 0))),
+        ('f', 2, true) => Ok(half_precision(u16::from_le_bytes(
+            chunk.try_into().expect("width"),
+        ))),
+        ('f', 2, false) => Ok(half_precision(u16::from_be_bytes(
+            chunk.try_into().expect("width"),
+        ))),
         ('f', 4, true) => Ok(f32::from_le_bytes(chunk.try_into().expect("width")) as f64),
         ('f', 4, false) => Ok(f32::from_be_bytes(chunk.try_into().expect("width")) as f64),
         ('f', 8, true) => Ok(f64::from_le_bytes(chunk.try_into().expect("width"))),
@@ -576,6 +644,22 @@ fn decode_numeric_value(kind: char, width: usize, endian: Endian, chunk: &[u8]) 
         _ => Err(Error::InvalidRecord(format!(
             "NumPy numeric dtype {kind}{width} is not supported"
         ))),
+    }
+}
+
+/// The number of 16 bits (IEEE 754 binary16) that `bits` holds.
+fn half_precision(bits: u16) -> f64 {
+    let (exponent, fraction) = (i32::from(bits >> 10) & 31, f64::from(bits & 1023));
+    let size = match exponent {
+        0 => fraction * 2_f64.powi(-24),
+        31 if fraction == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + fraction) * 2_f64.powi(exponent - 25),
+    };
+    if bits >> 15 == 1 {
+        -size
+    } else {
+        size
     }
 }
 

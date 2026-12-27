@@ -3,6 +3,7 @@
 //! This crate is deliberately independent from Python, R, and any vendor
 //! reader. Bindings translate these Rust records into language-native shapes.
 
+pub mod arrays;
 pub mod error;
 pub mod model;
 pub mod sidecar;
@@ -10,6 +11,7 @@ pub mod signal;
 pub mod sniff;
 pub mod xlsx_cells;
 
+pub use arrays::{ArrayFile, ArrayFormat, ArrayNumbers, FileArray, NumberKind};
 pub use error::{Error, Result};
 pub use model::{
     AxisKind, AxisOrder, Provenance, SourceFile, SpectralArray, SpectralAxis, SpectralRecord,

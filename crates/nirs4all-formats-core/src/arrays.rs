@@ -1,0 +1,41 @@
+//! The arrays of a NumPy or MATLAB file: names, shapes and numbers. They are not spectra: nothing
+//! says which one holds samples, an axis or a target.
+
+/// The kind of file, by its extension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrayFormat {
+    Npy,
+    Npz,
+    Mat,
+}
+
+/// What the file stores: numbers without decimals keep their nature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NumberKind {
+    Boolean,
+    Integer,
+    Float,
+}
+
+/// Each value of the file, exact, row by row: the last index changes first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrayNumbers {
+    pub kind: NumberKind,
+    pub values: Vec<f64>,
+}
+
+/// One array. A `.npy` file gives it no name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileArray {
+    pub name: String,
+    pub shape: Vec<usize>,
+    /// The numbers, or why this array has none that double precision holds.
+    pub numbers: Result<ArrayNumbers, String>,
+}
+
+/// The arrays of a file, in its order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrayFile {
+    pub format: ArrayFormat,
+    pub arrays: Vec<FileArray>,
+}

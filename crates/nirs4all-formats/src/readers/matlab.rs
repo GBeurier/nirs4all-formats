@@ -19,7 +19,7 @@ use crate::registry::{ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
 use crate::Reader;
 
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
+pub(super) const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
 const XZ_MAGIC: &[u8] = b"\xfd7zXZ\0";
 const RDATA_XDR_MAGIC: &[u8] = b"RDX3\n";
 
@@ -1326,7 +1326,7 @@ where
     values.iter().copied().map(IntoF64::into_f64).collect()
 }
 
-fn read_hdf5_numeric_vec(dataset: &Dataset, context: &str) -> Result<Vec<f64>> {
+pub(super) fn read_hdf5_numeric_vec(dataset: &Dataset, context: &str) -> Result<Vec<f64>> {
     match dataset.dtype() {
         Datatype::FloatingPoint { size: 4, .. } => read_hdf5_array_as_f64::<f32>(dataset, context),
         Datatype::FloatingPoint { size: 8, .. } => read_hdf5_array_as_f64::<f64>(dataset, context),
@@ -1410,22 +1410,9 @@ struct Mat5Document {
 
 impl Mat5Document {
     fn parse(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() < 128 {
-            return Err(Error::InvalidRecord(
-                "MATLAB v5 MAT file is too short".to_string(),
-            ));
-        }
-        let endian = match &bytes[126..128] {
-            b"IM" => Mat5Endian::Little,
-            b"MI" => Mat5Endian::Big,
-            _ => {
-                return Err(Error::InvalidRecord(
-                    "MATLAB v5 MAT file has invalid endian marker".to_string(),
-                ));
-            }
-        };
+        let (endian, content) = mat5_content(bytes)?;
         let mut values = BTreeMap::new();
-        for value in parse_mat5_elements(&bytes[128..], endian)? {
+        for value in parse_mat5_elements(content, endian)? {
             if let Some(name) = value.name() {
                 values.insert(name.to_string(), value);
             }
@@ -1438,6 +1425,25 @@ impl Mat5Document {
             Error::InvalidRecord(format!("MATLAB structured dataset is missing {name}"))
         })
     }
+}
+
+/// The byte order of a MATLAB 5 file and what comes after its 128-byte header.
+pub(super) fn mat5_content(bytes: &[u8]) -> Result<(Mat5Endian, &[u8])> {
+    if bytes.len() < 128 {
+        return Err(Error::InvalidRecord(
+            "MATLAB v5 MAT file is too short".to_string(),
+        ));
+    }
+    let endian = match &bytes[126..128] {
+        b"IM" => Mat5Endian::Little,
+        b"MI" => Mat5Endian::Big,
+        _ => {
+            return Err(Error::InvalidRecord(
+                "MATLAB v5 MAT file has invalid endian marker".to_string(),
+            ));
+        }
+    };
+    Ok((endian, &bytes[128..]))
 }
 
 struct Mat5Numeric {
@@ -1524,13 +1530,13 @@ impl Mat5Value {
 }
 
 #[derive(Clone, Copy)]
-enum Mat5Endian {
+pub(super) enum Mat5Endian {
     Little,
     Big,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Mat5DataType {
+pub(super) enum Mat5DataType {
     Int8,
     UInt8,
     Int16,
@@ -1617,14 +1623,37 @@ impl Mat5ArrayClass {
     }
 }
 
-struct Mat5Tag {
-    data_type: Mat5DataType,
+pub(super) struct Mat5Tag {
+    pub(super) data_type: Mat5DataType,
     data_offset: usize,
     data_size: usize,
 }
 
 fn parse_mat5_elements(bytes: &[u8], endian: Mat5Endian) -> Result<Vec<Mat5Value>> {
     let mut values = Vec::new();
+    let inflate = |data: &[u8]| {
+        let mut decoded = Vec::new();
+        ZlibDecoder::new(data)
+            .read_to_end(&mut decoded)
+            .map_err(|error| {
+                Error::InvalidRecord(format!("MATLAB v5 zlib decode error: {error}"))
+            })?;
+        Ok(decoded)
+    };
+    each_mat5_matrix(bytes, endian, &inflate, &mut |data| {
+        values.push(parse_mat5_matrix(data, endian)?);
+        Ok(())
+    })?;
+    Ok(values)
+}
+
+/// Give the content of each variable to `visit`, those that `inflate` decompresses too.
+pub(super) fn each_mat5_matrix(
+    bytes: &[u8],
+    endian: Mat5Endian,
+    inflate: &dyn Fn(&[u8]) -> Result<Vec<u8>>,
+    visit: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
     let mut pos = 0_usize;
     while pos < bytes.len() {
         if bytes[pos..].iter().all(|value| *value == 0) {
@@ -1633,68 +1662,28 @@ fn parse_mat5_elements(bytes: &[u8], endian: Mat5Endian) -> Result<Vec<Mat5Value
         let (tag, next_pos) = parse_mat5_tag(bytes, pos, endian)?;
         let data = mat5_tag_data(bytes, &tag)?;
         match tag.data_type {
-            Mat5DataType::Matrix => values.push(parse_mat5_matrix(data, endian)?),
+            Mat5DataType::Matrix => visit(data)?,
             Mat5DataType::Compressed => {
-                let mut decoder = ZlibDecoder::new(data);
-                let mut decoded = Vec::new();
-                decoder.read_to_end(&mut decoded).map_err(|error| {
-                    Error::InvalidRecord(format!("MATLAB v5 zlib decode error: {error}"))
-                })?;
-                values.extend(parse_mat5_elements(&decoded, endian)?);
+                each_mat5_matrix(&inflate(data)?, endian, inflate, visit)?;
             }
             _ => {}
         }
         pos = next_pos;
     }
-    Ok(values)
+    Ok(())
 }
 
 fn parse_mat5_matrix(bytes: &[u8], endian: Mat5Endian) -> Result<Mat5Value> {
     let mut cursor = 0_usize;
-    let (flags_tag, flags_bytes) = read_mat5_subelement(bytes, &mut cursor, endian)?;
-    if flags_tag.data_type != Mat5DataType::UInt32 || flags_bytes.len() < 8 {
-        return Err(Error::InvalidRecord(
-            "MATLAB v5 array flags are invalid".to_string(),
-        ));
-    }
-    let flag_word = mat5_u32(&flags_bytes[0..4], endian);
-    if flag_word & 0x800 != 0 {
+    let flag_word = read_mat5_flags(bytes, &mut cursor, endian)?;
+    if flag_word & MAT5_COMPLEX != 0 {
         return Err(Error::InvalidRecord(
             "MATLAB structured mapper does not support complex arrays".into(),
         ));
     }
     let class = Mat5ArrayClass::from_u32(flag_word & 0xff)?;
-
-    let (dims_tag, dims_bytes) = read_mat5_subelement(bytes, &mut cursor, endian)?;
-    if dims_tag.data_type != Mat5DataType::Int32 || !dims_bytes.len().is_multiple_of(4) {
-        return Err(Error::InvalidRecord(
-            "MATLAB v5 dimensions are invalid".to_string(),
-        ));
-    }
-    let dims = dims_bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|chunk| chunk.as_slice())
-        .map(|chunk| mat5_i32(chunk, endian))
-        .map(|value| {
-            if value < 0 {
-                Err(Error::InvalidRecord(
-                    "MATLAB v5 dimensions contain negative values".to_string(),
-                ))
-            } else {
-                Ok(value as usize)
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let (name_tag, name_bytes) = read_mat5_subelement(bytes, &mut cursor, endian)?;
-    if !matches!(name_tag.data_type, Mat5DataType::Int8 | Mat5DataType::UInt8) {
-        return Err(Error::InvalidRecord(
-            "MATLAB v5 array name is invalid".to_string(),
-        ));
-    }
-    let name = mat5_ascii(name_bytes)?;
+    let dims = read_mat5_dims(bytes, &mut cursor, endian)?;
+    let name = read_mat5_name(bytes, &mut cursor, endian)?;
 
     match class {
         Mat5ArrayClass::Cell => parse_mat5_cell(name, dims, bytes, &mut cursor, endian),
@@ -1709,6 +1698,63 @@ fn parse_mat5_matrix(bytes: &[u8], endian: Mat5Endian) -> Result<Mat5Value> {
         )),
         _ => parse_mat5_numeric(name, dims, bytes, &mut cursor, endian),
     }
+}
+
+/// The flag of an array of complex numbers.
+pub(super) const MAT5_COMPLEX: u32 = 0x800;
+
+/// The word with the class of an array, in its low byte, and its flags.
+pub(super) fn read_mat5_flags(
+    bytes: &[u8],
+    cursor: &mut usize,
+    endian: Mat5Endian,
+) -> Result<u32> {
+    let (tag, data) = read_mat5_subelement(bytes, cursor, endian)?;
+    if tag.data_type != Mat5DataType::UInt32 || data.len() < 8 {
+        return Err(Error::InvalidRecord(
+            "MATLAB v5 array flags are invalid".to_string(),
+        ));
+    }
+    Ok(mat5_u32(&data[0..4], endian))
+}
+
+pub(super) fn read_mat5_dims(
+    bytes: &[u8],
+    cursor: &mut usize,
+    endian: Mat5Endian,
+) -> Result<Vec<usize>> {
+    let (tag, data) = read_mat5_subelement(bytes, cursor, endian)?;
+    let stored = matches!(tag.data_type, Mat5DataType::Int32 | Mat5DataType::UInt32);
+    if !stored || !data.len().is_multiple_of(4) {
+        return Err(Error::InvalidRecord(
+            "MATLAB v5 dimensions are invalid".to_string(),
+        ));
+    }
+    let lengths = data.as_chunks::<4>().0.iter();
+    lengths
+        .map(|chunk| {
+            usize::try_from(mat5_i32(chunk, endian)).map_err(|_| {
+                Error::InvalidRecord("MATLAB v5 dimensions contain negative values".to_string())
+            })
+        })
+        .collect()
+}
+
+pub(super) fn read_mat5_name(
+    bytes: &[u8],
+    cursor: &mut usize,
+    endian: Mat5Endian,
+) -> Result<String> {
+    let (tag, data) = read_mat5_subelement(bytes, cursor, endian)?;
+    if !matches!(
+        tag.data_type,
+        Mat5DataType::Int8 | Mat5DataType::UInt8 | Mat5DataType::Utf8
+    ) {
+        return Err(Error::InvalidRecord(
+            "MATLAB v5 array name is invalid".to_string(),
+        ));
+    }
+    mat5_ascii(data)
 }
 
 fn parse_mat5_struct_like(
@@ -1883,7 +1929,7 @@ fn read_mat5_named_text(bytes: &[u8], cursor: &mut usize, endian: Mat5Endian) ->
     }
 }
 
-fn read_mat5_subelement<'a>(
+pub(super) fn read_mat5_subelement<'a>(
     bytes: &'a [u8],
     cursor: &mut usize,
     endian: Mat5Endian,
@@ -1910,8 +1956,13 @@ fn parse_mat5_tag(bytes: &[u8], pos: usize, endian: Mat5Endian) -> Result<(Mat5T
         let data_type = Mat5DataType::from_u32(word)?;
         let data_size = mat5_u32(&bytes[pos + 4..pos + 8], endian) as usize;
         let data_offset = pos + 8;
+        // MATLAB puts no filling after a compressed variable.
+        let stored_size = match data_type {
+            Mat5DataType::Compressed => data_size,
+            _ => align_to(data_size, 8),
+        };
         let next_pos = data_offset
-            .checked_add(align_to(data_size, 8))
+            .checked_add(stored_size)
             .ok_or_else(|| Error::InvalidRecord("MATLAB v5 tag size overflow".to_string()))?;
         Ok((
             Mat5Tag {
@@ -1952,7 +2003,7 @@ fn mat5_tag_data<'a>(bytes: &'a [u8], tag: &Mat5Tag) -> Result<&'a [u8]> {
         .ok_or_else(|| Error::InvalidRecord("truncated MATLAB v5 data payload".to_string()))
 }
 
-fn mat5_ascii(bytes: &[u8]) -> Result<String> {
+pub(super) fn mat5_ascii(bytes: &[u8]) -> Result<String> {
     let raw = bytes
         .iter()
         .copied()
@@ -2030,7 +2081,7 @@ fn mat5_char_matrix_to_string(dims: &[usize], chars: Vec<char>) -> String {
     }
 }
 
-fn mat5_numeric_values(
+pub(super) fn mat5_numeric_values(
     data_type: Mat5DataType,
     bytes: &[u8],
     endian: Mat5Endian,
@@ -2104,7 +2155,7 @@ fn mat5_u32(bytes: &[u8], endian: Mat5Endian) -> u32 {
     }
 }
 
-fn mat5_i32(bytes: &[u8], endian: Mat5Endian) -> i32 {
+pub(super) fn mat5_i32(bytes: &[u8], endian: Mat5Endian) -> i32 {
     let raw = [bytes[0], bytes[1], bytes[2], bytes[3]];
     match endian {
         Mat5Endian::Little => i32::from_le_bytes(raw),
