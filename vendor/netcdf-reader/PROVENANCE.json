@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "downstream_package": "nirs4all-netcdf-reader",
-  "downstream_version": "0.9.3-nirs4all.1",
+  "downstream_version": "0.9.3-nirs4all.2",
   "upstream_package": "netcdf-reader",
   "upstream_version": "0.9.3",
   "upstream_registry": "https://crates.io",

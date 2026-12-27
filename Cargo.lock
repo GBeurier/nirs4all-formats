@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-hdf5-reader"
-version = "0.9.3-nirs4all.1"
+version = "0.9.3-nirs4all.2"
 dependencies = [
  "flate2",
  "hdf5-core",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "nirs4all-netcdf-reader"
-version = "0.9.3-nirs4all.1"
+version = "0.9.3-nirs4all.2"
 dependencies = [
  "memmap2",
  "ndarray",

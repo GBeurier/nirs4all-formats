@@ -34,7 +34,7 @@ locks) and in the release order. The crates and bindings of this repository
 Python, WASM and R bindings) are versioned in lockstep by
 `scripts/bump_version.sh`; their internal pins are not cross-repository
 constraints. The vendored `nirs4all-hdf5-reader`/`nirs4all-netcdf-reader`
-backports keep their exact `=0.9.3-nirs4all.1` pins because they are path
+backports keep their exact `=0.9.3-nirs4all.2` pins because they are path
 dependencies shipped from this repository.
 
 Consumers (IO, Datasets, Core, Web, Studio) therefore never release just to

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "downstream_package": "nirs4all-hdf5-reader",
-  "downstream_version": "0.9.3-nirs4all.1",
+  "downstream_version": "0.9.3-nirs4all.2",
   "upstream_package": "hdf5-reader",
   "upstream_version": "0.9.3",
   "upstream_registry": "https://crates.io",
@@ -15,8 +15,12 @@
   "license": "MIT OR Apache-2.0",
   "changes": [
     "Distinct downstream package identity and Rust 1.85 floor",
-    "lru upgraded to exact 0.18.5 to remediate RUSTSEC-2026-0253"
+    "lru upgraded to exact 0.18.5 to remediate RUSTSEC-2026-0253",
+    "src/messages/layout.rs reads the five reserved bytes of a version 2 layout, as MATLAB 7.4 writes it; upstream reads three"
   ],
+  "patched_source_sha256": {
+    "src/messages/layout.rs": "8c42c51435fa95d67d1aede956a0fa5ef42589a95bda0cbc255db462275a3b09"
+  },
   "upstream_source_sha256": {
     "src/attribute_api.rs": "d450a87a0923a5e835dcdb283c1c7d45e63652a28b500a49f1e2d9f41081ea83",
     "src/btree_v1.rs": "6aac11fdb8911480fc638348659eeaed246cbbff5dd127cad957ada9f78a3d9c",

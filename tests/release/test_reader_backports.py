@@ -28,7 +28,9 @@ def test_backport_preserves_upstream_source_and_bundled_license(reader):
         if path.is_file()
     }
     assert actual_sources == set(provenance["upstream_source_sha256"])
-    for name, digest in provenance["upstream_source_sha256"].items():
+    patched = provenance.get("patched_source_sha256", {})
+    assert set(patched) <= actual_sources
+    for name, digest in (provenance["upstream_source_sha256"] | patched).items():
         assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest
     for name, evidence in provenance["bundled_license_texts"].items():
         assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == evidence["sha256"]
@@ -39,5 +41,5 @@ def test_backport_preserves_upstream_source_and_bundled_license(reader):
     else:
         dependency = manifest["dependencies"]["hdf5-reader"]
         assert dependency["package"] == "nirs4all-hdf5-reader"
-        assert dependency["version"] == "=0.9.3-nirs4all.1"
+        assert dependency["version"] == "=0.9.3-nirs4all.2"
         assert dependency["path"] == "../hdf5-reader"

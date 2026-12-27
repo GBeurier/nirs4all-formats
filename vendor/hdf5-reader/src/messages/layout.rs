@@ -19,7 +19,7 @@ pub fn parse(
     let version = cursor.read_u8()?;
 
     let layout = match version {
-        1 | 2 => parse_v1_v2(cursor, offset_size, length_size, version)?,
+        1 | 2 => parse_v1_v2(cursor, offset_size, length_size)?,
         3 => parse_v3(cursor, offset_size, length_size)?,
         4 | 5 => parse_v4_v5(cursor, offset_size, length_size, version)?,
         v => return Err(Error::UnsupportedLayoutVersion(v)),
@@ -37,15 +37,10 @@ pub fn parse(
 // Version 1 / 2
 // ---------------------------------------------------------------------------
 
-fn parse_v1_v2(
-    cursor: &mut Cursor<'_>,
-    offset_size: u8,
-    _length_size: u8,
-    version: u8,
-) -> Result<DataLayout> {
+fn parse_v1_v2(cursor: &mut Cursor<'_>, offset_size: u8, _length_size: u8) -> Result<DataLayout> {
     let dimensionality = cursor.read_u8()?;
     let layout_class = cursor.read_u8()?;
-    let _reserved = cursor.read_bytes(if version == 1 { 5 } else { 3 })?;
+    let _reserved = cursor.read_bytes(5)?;
 
     // For v1 there is an optional compact data size field.
     // data_address is only meaningful for contiguous and chunked.
@@ -312,6 +307,25 @@ fn parse_chunk_indexing_v4_v5(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layout that MATLAB 7.4 writes for nine numbers of eight bytes.
+    #[test]
+    fn parse_v2_contiguous() {
+        let mut data = vec![0x02, 0x03, 0x01, 0, 0, 0, 0, 0];
+        data.extend_from_slice(&0xe00u64.to_le_bytes());
+        for length in [9u32, 1, 8] {
+            data.extend_from_slice(&length.to_le_bytes());
+        }
+
+        let mut cursor = Cursor::new(&data);
+        let msg = parse(&mut cursor, 8, 8, data.len()).unwrap();
+        match &msg.layout {
+            DataLayout::Contiguous { address, size } => {
+                assert_eq!((*address, *size), (0xe00, 72));
+            }
+            other => panic!("expected Contiguous, got {:?}", other),
+        }
+    }
 
     #[test]
     fn parse_v3_contiguous() {

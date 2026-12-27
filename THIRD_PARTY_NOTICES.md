@@ -25,6 +25,9 @@ copies `samples/msa_iso22029/minimum_metadata.msa` (Git blob
 `f0b8195d640f2ea64db4ac023847541f7956c273`). The [sample provenance](samples/msa_iso22029/README.md)
 identifies RosettaSciIO and GPL-3.0. This fixture is not linked into the library.
 
+Four small `.mat` files of the tests of SciPy (BSD-3-Clause) are test fixtures: see their
+[provenance](crates/nirs4all-formats/tests/fixtures/matlab_arrays/README.md).
+
 For the exhaustive, version-pinned dependency tree and its licenses, run:
 
 ```
@@ -38,10 +41,12 @@ License-family texts are bundled under [`LICENSES/`](LICENSES/): MIT, Apache-2.0
 
 `vendor/hdf5-reader` and `vendor/netcdf-reader` retain the original 0.9.3 sources and
 licenses, with new package identities `nirs4all-hdf5-reader` and
-`nirs4all-netcdf-reader` version `0.9.3-nirs4all.1`. Their `PROVENANCE.json` records
-the upstream archive digest, revision and every unchanged source digest. The only
+`nirs4all-netcdf-reader` version `0.9.3-nirs4all.2`. Their `PROVENANCE.json` records
+the upstream archive digest, revision and source digests. The only
 functional dependency change is HDF5's `lru` 0.16.4 → 0.18.5, fixing
-RUSTSEC-2026-0253. No parser or numerical implementation is replaced.
+RUSTSEC-2026-0253. One HDF5 source is patched, `src/messages/layout.rs`: it skips
+five reserved bytes of a version 2 layout, not three, to read the files of MATLAB 7.4.
+Every other source is unchanged.
 
 These packages must be published in HDF5 → netCDF → Formats order before a public
 Formats crate release. Normal versioned path dependencies make this requirement
