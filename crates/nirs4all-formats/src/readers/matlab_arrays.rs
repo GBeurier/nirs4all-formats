@@ -332,10 +332,10 @@ fn mat73_array(
         }
         (Some("cell"), _) if empty => Ok(ArrayValues::Texts(Vec::new())),
         (Some("cell"), Datatype::Reference { .. }) => {
+            allowance.take(&shape, TEXT_SIZE)?;
             match mat73_cells(dataset, cells, offset_size) {
                 None => Err(CELLS.to_string()),
                 Some(cells) => {
-                    allowance.take(&shape, TEXT_SIZE)?;
                     for cell in &cells {
                         allowance.take(&mat73_shape(cell)?, 8)?;
                     }
