@@ -8,17 +8,6 @@ use zip::ZipArchive;
 
 use super::numpy::read_npy_array;
 
-/// The kind of array file that `name` ends with, or `None` for another file.
-pub fn array_format(name: &Path) -> Option<ArrayFormat> {
-    let extension = name.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
-        "npy" => Some(ArrayFormat::Npy),
-        "npz" => Some(ArrayFormat::Npz),
-        "mat" => Some(ArrayFormat::Mat),
-        _ => None,
-    }
-}
-
 /// Read every array of a `.npy`, `.npz` or `.mat` file (MATLAB 4, 5 to 7 and 7.3).
 ///
 /// An array without numbers, as text or complex numbers, has the reason in place of its numbers,
@@ -29,7 +18,7 @@ pub fn array_format(name: &Path) -> Option<ArrayFormat> {
 /// When the file is damaged, is no such file, or needs more than `max_decoded_bytes`. MATLAB
 /// files need the feature `fmt-matlab`.
 pub fn read_arrays(name: &Path, bytes: &[u8], max_decoded_bytes: u64) -> Result<ArrayFile> {
-    let format = array_format(name).ok_or_else(|| Error::UnsupportedFormat {
+    let format = ArrayFormat::of(name).ok_or_else(|| Error::UnsupportedFormat {
         path: name.to_path_buf(),
     })?;
     let mut allowance = Allowance {

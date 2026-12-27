@@ -27,7 +27,7 @@ pub use nirs4all_formats_core::{
     SpectralRecord, RECORD_SCHEMA_VERSION,
 };
 pub use readers::{
-    array_format, open_envi_scene, read_arrays, read_envi_calibration, EnviCalibration, EnviScene,
+    open_envi_scene, read_arrays, read_envi_calibration, EnviCalibration, EnviScene,
 };
 pub use registry::{
     builtin_probes, open_bytes, open_bytes_with_options, open_path, open_path_with_options,

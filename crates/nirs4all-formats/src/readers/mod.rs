@@ -92,5 +92,5 @@ register_readers! {
     svc_sig => SvcSigReader,
 }
 
-pub use arrays::{array_format, read_arrays};
+pub use arrays::read_arrays;
 pub use envi_sli::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};

@@ -1,12 +1,27 @@
 //! The arrays of a NumPy or MATLAB file: names, shapes and numbers. They are not spectra: nothing
 //! says which one holds samples, an axis or a target.
 
+use std::path::Path;
+
 /// The kind of file, by its extension.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArrayFormat {
     Npy,
     Npz,
     Mat,
+}
+
+impl ArrayFormat {
+    /// The kind of array file that `name` ends with, or `None` for another file.
+    pub fn of(name: &Path) -> Option<Self> {
+        let extension = name.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "npy" => Some(Self::Npy),
+            "npz" => Some(Self::Npz),
+            "mat" => Some(Self::Mat),
+            _ => None,
+        }
+    }
 }
 
 /// What the file stores: numbers without decimals keep their nature.
