@@ -8,6 +8,8 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ### Changed
 
+- NumPy arrays report the original number of bytes per value in `ArrayNumbers.item_size`.
+
 - One rule chooses the signal of a file with several signals when the user names
   none, in Rust (`default_signal`), Python, R, JavaScript (`defaultSignal`) and
   the command line (`default-signal`): a spectrum of the sample, never a

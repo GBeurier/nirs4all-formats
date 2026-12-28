@@ -56,7 +56,11 @@ fn numbers(kind: NumberKind, values: Vec<f64>, shape: &[usize]) -> Result<ArrayV
         )));
     }
     let values = row_by_row(values, shape);
-    Ok(ArrayValues::Numbers(ArrayNumbers { kind, values }))
+    Ok(ArrayValues::Numbers(ArrayNumbers {
+        kind,
+        values,
+        item_size: None,
+    }))
 }
 
 /// The texts of an array of characters: MATLAB fills its rows with spaces.

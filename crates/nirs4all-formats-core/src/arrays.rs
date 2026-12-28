@@ -36,6 +36,8 @@ pub enum NumberKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrayNumbers {
     pub kind: NumberKind,
+    /// Bytes per number in the NumPy file, before widening.
+    pub item_size: Option<usize>,
     pub values: Vec<f64>,
 }
 

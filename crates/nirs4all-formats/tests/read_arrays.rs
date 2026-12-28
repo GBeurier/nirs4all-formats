@@ -34,7 +34,9 @@ fn array(descr: &str, fortran: &str, shape: &str, content: &[u8]) -> FileArray {
 /// The shape, the kind and the numbers of an array.
 fn content(array: &FileArray) -> (Vec<usize>, NumberKind, Vec<f64>) {
     match array.values.clone().unwrap() {
-        ArrayValues::Numbers(ArrayNumbers { kind, values }) => (array.shape.clone(), kind, values),
+        ArrayValues::Numbers(ArrayNumbers { kind, values, .. }) => {
+            (array.shape.clone(), kind, values)
+        }
         ArrayValues::Texts(texts) => panic!("{} holds texts: {texts:?}", array.name),
     }
 }
@@ -77,7 +79,12 @@ fn numpy_numbers_keep_their_shape_order_and_kind() {
         [0, 6, 2, 8, 4, 10, 1, 7, 3, 9, 5, 11].map(f64::from)
     );
     let single = bytes_of(&[0.1_f32, f32::NAN].map(f32::to_le_bytes));
-    let (shape, _, values) = content(&array("<f4", "False", "(2,)", &single));
+    let floats = array("<f4", "False", "(2,)", &single);
+    let Ok(ArrayValues::Numbers(numbers)) = &floats.values else {
+        unreachable!()
+    };
+    assert_eq!(numbers.item_size, Some(4));
+    let (shape, _, values) = content(&floats);
     assert_eq!((shape, values[0]), (vec![2], 0.10000000149011612));
     assert!(values[1].is_nan());
     let half = bytes_of(&[0x3c01_u16, 0x0001, 0xfc00].map(u16::to_le_bytes));

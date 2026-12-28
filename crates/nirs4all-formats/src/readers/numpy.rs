@@ -342,15 +342,20 @@ pub(super) fn read_npy_array(
     let header = parse_npy_header(bytes)?;
     let values = match DType::parse(&header.descr) {
         Ok(dtype) => {
-            match dtype {
-                DType::Numeric { .. } => allowance.take(&header.shape, 8)?,
+            let item_size = match dtype {
+                DType::Numeric { width, .. } => {
+                    allowance.take(&header.shape, 8)?;
+                    Some(width)
+                }
                 DType::String { width, .. } => {
                     allowance.take(&header.shape, width.saturating_add(TEXT_SIZE))?;
+                    None
                 }
-            }
+            };
             match decode_npy_data(&dtype, &header, &bytes[header.content..]) {
                 Ok(NpyData::Numeric(values)) => Ok(ArrayValues::Numbers(ArrayNumbers {
                     kind: dtype.number_kind(),
+                    item_size,
                     values,
                 })),
                 // Two texts that differ by such a byte would be the same one.
