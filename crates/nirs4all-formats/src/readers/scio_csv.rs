@@ -36,7 +36,13 @@ impl Reader for ScioCsvReader {
                 "Consumer Physics SCiO app CSV with band-prefixed wavelength columns",
             ));
         }
-        if text.contains("num_wavelengths") && text.contains("wavelengths_start") {
+        // Wide SCiO rows with CRLF can push wavelengths_start past the probe
+        // boundary. The two attribute counts precede num_wavelengths.
+        if text.contains("num_wavelengths")
+            && (text.contains("wavelengths_start")
+                || (text.contains("num_auto_attributes,")
+                    && text.contains("num_custom_attributes,")))
+        {
             return Some(FormatProbe::new(
                 "scio-csv",
                 self.name(),

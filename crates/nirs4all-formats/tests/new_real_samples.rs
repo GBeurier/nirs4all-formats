@@ -184,6 +184,15 @@ fn reads_scio_csv_exports() {
     assert_close(tech[0].signals["wr_raw"].values[0], 7_973.843642);
     assert_close(tech[0].signals["sample_raw"].values[0], 4_939.252455);
 
+    let path = workspace_file("samples/scio/scio_scans_from_tech_support.csv");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let crlf = text.lines().collect::<Vec<_>>().join("\r\n");
+    let windows = nirs4all_formats::open_bytes(&path, crlf.as_bytes()).unwrap();
+    assert_eq!(windows.len(), tech.len());
+    for (record, expected) in windows.iter().zip(&tech) {
+        assert_eq!(record.signals, expected.signals);
+    }
+
     let calibration = open_path(workspace_file(
         "samples/scio/scio_calibration_plate_Polypen.csv",
     ))
