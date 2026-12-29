@@ -38,6 +38,13 @@ STATLIB = $(LIBDIR)/libnirs4allformats_r.a
 # Rust >= 1.100 no longer embeds those imports in the static library (`rustc
 # --print native-static-libs` lists it), and it is harmless with older Rust.
 PKG_LIBS = -L$(LIBDIR) -lnirs4allformats_r -lws2_32 -ladvapi32 -luserenv -lbcrypt -lntdll -lsynchronization
+ifeq ($(TARGET),x86_64-pc-windows-gnu)
+# Rust 1.101 enables native TLS on this target. Rtools45 GNU ld emits
+# image relocations for TLS offsets, crashing the first call after the DLL
+# is rebased. Use Rust's bundled LLD for the final R DLL link.
+RUST_LLD_DIR := $(subst \,/,$(shell rustc --print target-libdir))/../bin/gcc-ld
+PKG_LIBS += -B"$(RUST_LLD_DIR)/" -fuse-ld=lld
+endif
 PKG_CFLAGS = -I$(CURDIR)/rust/src
 
 all: $(SHLIB) rust_clean
