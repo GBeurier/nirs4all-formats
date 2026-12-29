@@ -30,7 +30,6 @@ from ._compat import _native, default_signal, open_records
 # Reserved metadata column prefix used to carry provenance / quality flags into
 # nirs4all SpectroDataset without colliding with sample metadata.
 _RESERVED = "nirs4all_formats."
-_NIRS4ALL_UNITS = {"cm-1", "nm", "none", "text", "index"}
 
 
 def _axis_labels(axis: NDArray[np.float64]) -> list[str]:
@@ -505,9 +504,9 @@ class SpectralRecordSet:
         if not chosen:
             raise ValueError("record set has no signals to project")
 
-        blocks: list[NDArray[np.float32]] = []
-        headers: list[list[str]] = []
-        units: list[str] = []
+        blocks: list[NDArray[np.float64]] = []
+        columns: list[Any] = []
+        units: list[str | None] = []
         signal_types: list[str] = []
         reference_meta: list[dict[str, Any]] | None = None
         n_samples: int | None = None
@@ -522,9 +521,11 @@ class SpectralRecordSet:
                     f"source yields {n_samples}; multi-source SpectroDataset needs "
                     "aligned sample counts"
                 )
-            blocks.append(x.astype("float32"))
-            headers.append([f"{float(v):g}" for v in axis])
-            units.append(unit if unit in _NIRS4ALL_UNITS else "index")
+            blocks.append(x)
+            # Positions in a unit that nirs4all knows, else one name for each point.
+            in_unit = unit in ("nm", "cm-1")
+            columns.append(axis.tolist() if in_unit else _axis_labels(axis))
+            units.append(unit if in_unit else None)
             present = next(
                 (r.signals[sig].signal_type for r in self.records if sig in r.signals),
                 "unknown",
@@ -532,7 +533,7 @@ class SpectralRecordSet:
             signal_types.append(present)
 
         dataset = spectro_dataset_class(name=name)
-        dataset.add_samples(blocks, headers=headers, header_unit=units)
+        dataset.add_samples(blocks, wavelengths=columns, unit=units)
         for src, signal_type in enumerate(signal_types):
             if signal_type and signal_type != "unknown":
                 dataset.set_signal_type(signal_type, src=src)

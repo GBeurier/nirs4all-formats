@@ -9,6 +9,8 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 ### Changed
 
 - NumPy arrays report the original number of bytes per value in `ArrayNumbers.item_size`.
+- `to_spectrodataset()` works with nirs4all 1.11. It keeps the values in 64 bits and the
+  exact positions of an axis in nm or cm-1. An axis in another unit gives names such as `x_14.0112`.
 
 - One rule chooses the signal of a file with several signals when the user names
   none, in Rust (`default_signal`), Python, R, JavaScript (`defaultSignal`) and

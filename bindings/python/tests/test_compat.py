@@ -1,5 +1,4 @@
 import json
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -102,18 +101,25 @@ def test_missing_signal_is_nan_filled() -> None:
     assert np.isnan(x[1]).all()  # second record lacks "absorbance"
 
 
-def test_nirs4all_spectrodataset_when_checkout_is_available() -> None:
-    checkout = Path("/home/delete/nirs4all/nirs4all")
-    if not checkout.exists():
-        pytest.skip("nirs4all checkout not available")
+def test_nirs4all_spectrodataset_keeps_values_and_positions() -> None:
     pytest.importorskip("nirs4all")
-    sys.path.insert(0, str(checkout))
     rs = open_recordset(sample("samples/csv_tsv/synthetic_nirs.csv"))
+    x, axis = rs.to_numpy()
 
-    spectro_dataset = rs.to_spectrodataset(name="smoke")
+    dataset = rs.to_spectrodataset(name="smoke")
 
-    assert type(spectro_dataset).__name__ == "SpectroDataset"
-    assert spectro_dataset.x(None).shape == (50, 200)
+    assert type(dataset).__name__ == "SpectroDataset"
+    np.testing.assert_array_equal(dataset.x(None), x)
+    assert [float(name) for name in dataset.headers(0)] == axis.tolist()
+
+
+def test_nirs4all_spectrodataset_names_the_points_of_an_unknown_unit() -> None:
+    pytest.importorskip("nirs4all")
+    rs = open_recordset(sample("samples/envi_sli/aster_granite.spectrum.txt"))
+
+    dataset = rs.to_spectrodataset()
+
+    assert dataset.headers(0)[:2] == ["x_14.0112", "x_13.9734"]
 
 
 def test_probe_path_returns_candidates() -> None:
