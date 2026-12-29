@@ -19,7 +19,7 @@
     "src/messages/layout.rs reads the five reserved bytes of a version 2 layout, as MATLAB 7.4 writes it; upstream reads three"
   ],
   "patched_source_sha256": {
-    "src/messages/layout.rs": "8c42c51435fa95d67d1aede956a0fa5ef42589a95bda0cbc255db462275a3b09"
+    "src/messages/layout.rs": "fe765da03b71ef73eb3fb840b24db8c65991720767270a24a8641698773fad4e"
   },
   "upstream_source_sha256": {
     "src/attribute_api.rs": "d450a87a0923a5e835dcdb283c1c7d45e63652a28b500a49f1e2d9f41081ea83",
