@@ -13,12 +13,13 @@ use nirs4all_formats_core::{
 use rds2rust::{DataFrameData, ParseConfig, RObject, VectorData};
 use serde_json::{json, Value};
 
-use crate::readers::hdf5_helpers::open_hdf5;
+use crate::readers::hdf5_helpers::{hdf5_start, open_hdf5};
 use crate::readers::mat5::{
-    dims_product, each_mat5_matrix, mat5_ascii, mat5_char_rows, mat5_chars, mat5_content, mat5_i32, mat5_numeric_values,
-    read_mat5_dims, read_mat5_flags, read_mat5_name, read_mat5_subelement, Mat5DataType, Mat5Endian, MAT5_COMPLEX,
+    dims_product, each_mat5_matrix, mat5_ascii, mat5_char_rows, mat5_chars, mat5_content, mat5_i32,
+    mat5_numeric_values, read_mat5_dims, read_mat5_flags, read_mat5_name, read_mat5_subelement,
+    Mat5DataType, Mat5Endian, MAT5_COMPLEX,
 };
-use crate::readers::matlab_arrays::{read_hdf5_numeric_vec, HDF5_MAGIC};
+use crate::readers::matlab_arrays::read_hdf5_numeric_vec;
 use crate::readers::util::{provenance, single_signal_record, IntoF64, SingleSignalSpec};
 use crate::registry::{ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
@@ -62,7 +63,7 @@ impl Reader for MatlabReader {
         if ext != "mat" {
             return None;
         }
-        if head.starts_with(HDF5_MAGIC) {
+        if hdf5_start(head).is_some() || head.starts_with(b"MATLAB 7.3 MAT-file") {
             return Some(FormatProbe::new(
                 "matlab-v73-hdf5",
                 self.name(),
@@ -87,7 +88,7 @@ impl Reader for MatlabReader {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if ext != "mat" || bytes.starts_with(HDF5_MAGIC) {
+        if ext != "mat" || hdf5_start(bytes).is_some() {
             return vec![];
         }
         let Ok(mat) = Mat5Document::parse(bytes) else {
@@ -152,7 +153,7 @@ fn read_inner(
         .to_ascii_lowercase();
     if matches!(ext.as_str(), "rdata" | "rda") {
         read_rdata(bytes, source, reader_name)
-    } else if bytes.starts_with(HDF5_MAGIC) {
+    } else if hdf5_start(bytes).is_some() {
         read_matlab_v73(bytes, source, reader_name, sidecars)
     } else {
         read_matlab_v5(name, bytes, source, reader_name, sidecars)
@@ -448,11 +449,7 @@ fn read_matlab_v73(
     reader: &str,
     sidecars: &Arc<dyn SidecarResolver>,
 ) -> Result<Vec<SpectralRecord>> {
-    let file = open_hdf5(
-        bytes.to_vec(),
-        sidecars.clone(),
-        "MATLAB v7.3 HDF5 open error",
-    )?;
+    let file = open_hdf5(bytes, sidecars.clone(), "MATLAB v7.3 HDF5 open error")?;
     let x = file
         .dataset("/X")
         .map_err(|_| Error::InvalidRecord("MATLAB v7.3 file contains no /X dataset".to_string()))?;
@@ -1632,10 +1629,7 @@ fn parse_mat5_char(
         .collect();
     let value = match tag.data_type {
         Mat5DataType::UInt16 | Mat5DataType::Utf16 => rows.join("\n"),
-        _ => filled
-            .join("\n")
-            .trim_end_matches(['\0', ' '])
-            .to_string(),
+        _ => filled.join("\n").trim_end_matches(['\0', ' ']).to_string(),
     };
     Ok(Mat5Value::Char { name, value, rows })
 }

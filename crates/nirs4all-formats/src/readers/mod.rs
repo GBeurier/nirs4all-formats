@@ -95,4 +95,11 @@ register_readers! {
 }
 
 pub use arrays::read_arrays;
-pub use envi_sli::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};
+#[cfg(feature = "mat-arrays")]
+pub use arrays::read_pinned_mat5;
+pub use envi_sli::{
+    open_envi_scene, read_envi_calibration, EnviByteOrder, EnviCalibration, EnviInterleave,
+    EnviLayoutExpectation, EnviScene, EnviSceneOptions,
+};
+#[cfg(any(feature = "fmt-hdf5", feature = "mat-arrays"))]
+pub use hdf5_helpers::open_hdf5_bytes;

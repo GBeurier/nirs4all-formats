@@ -18,7 +18,10 @@ use crate::Reader;
 
 mod scene;
 
-pub use scene::{open_envi_scene, read_envi_calibration, EnviCalibration, EnviScene};
+pub use scene::{
+    open_envi_scene, read_envi_calibration, EnviByteOrder, EnviCalibration, EnviLayoutExpectation,
+    EnviScene, EnviSceneOptions,
+};
 
 const READER: &str = "nirs4all_formats::readers::envi_sli";
 const CUBE_CONTEXT: &str = "ENVI Standard cube";
@@ -412,7 +415,10 @@ fn binary_relative_path(
         return Ok(PathBuf::from(value));
     }
 
-    let primary_rel = primary_name.file_name().map(PathBuf::from).unwrap_or_default();
+    let primary_rel = primary_name
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let stem = primary_rel.with_extension("");
     for extension in fallback_extensions {
         let candidate = stem.with_extension(extension);
@@ -652,7 +658,7 @@ fn read_standard_cube(
     header: &BTreeMap<String, String>,
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
-    let layout = CubeLayout::from_header(header, CubeAddressSpace::InMemory)?;
+    let layout = CubeLayout::from_header(header, CubeAddressSpace::InMemory, false)?;
     let (data_bytes, data_display_path) = load_data_payload(
         primary_name,
         primary_bytes,
@@ -663,13 +669,18 @@ fn read_standard_cube(
         CUBE_EXTENSIONS,
     )?;
     let data_source = SourceFile::from_bytes(&data_display_path, &data_bytes, "binary");
-    let cube = StandardCube::new(header, layout, data_bytes.len() as u64)?;
+    let cube = StandardCube::new(header, layout, data_bytes.len() as u64, false)?;
     let value_at = |row, col, band| {
         let index = cube.byte_index(row, col, band) as usize;
         cube.decode_value(&data_bytes[index..index + cube.width])
     };
 
-    let CubeLayout { samples, lines, bands, .. } = cube.layout;
+    let CubeLayout {
+        samples,
+        lines,
+        bands,
+        ..
+    } = cube.layout;
     if options.single_record_cube {
         let (rows, cols) = cube_region(options, lines, samples, CUBE_CONTEXT)?;
         let voxels = rows.clone().flat_map(|row| {
@@ -680,7 +691,14 @@ fn read_standard_cube(
         for value in voxels {
             values.push(value?);
         }
-        return Ok(vec![cube.make_dense_record(reader, header_source, data_source, rows, cols, values)?]);
+        return Ok(vec![cube.make_dense_record(
+            reader,
+            header_source,
+            data_source,
+            rows,
+            cols,
+            values,
+        )?]);
     }
 
     let pixels = cube_pixels(options, lines, samples, CUBE_CONTEXT)?;
@@ -708,14 +726,16 @@ fn read_standard_cube(
     Ok(records)
 }
 
-#[derive(Clone, Copy)]
-enum Interleave {
+/// Native storage order of values in an ENVI raster.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnviInterleave {
     Bsq,
     Bil,
     Bip,
 }
 
-impl Interleave {
+impl EnviInterleave {
     fn as_str(self) -> &'static str {
         match self {
             Self::Bsq => "bsq",
@@ -737,7 +757,7 @@ struct CubeLayout {
     samples: usize,
     lines: usize,
     bands: usize,
-    interleave: Interleave,
+    interleave: EnviInterleave,
     data_type: usize,
     byte_order: usize,
     header_offset: u64,
@@ -745,7 +765,11 @@ struct CubeLayout {
 }
 
 impl CubeLayout {
-    fn from_header(header: &BTreeMap<String, String>, address_space: CubeAddressSpace) -> Result<Self> {
+    fn from_header(
+        header: &BTreeMap<String, String>,
+        address_space: CubeAddressSpace,
+        allow_bil_u16_missing_byte_order: bool,
+    ) -> Result<Self> {
         let samples = parse_usize(header, "samples")?;
         let lines = parse_usize(header, "lines")?;
         let bands = parse_usize(header, "bands")?;
@@ -755,15 +779,25 @@ impl CubeLayout {
             .to_ascii_lowercase()
             .as_str()
         {
-            "bsq" => Interleave::Bsq,
-            "bil" => Interleave::Bil,
-            "bip" => Interleave::Bip,
-            value => return Err(Error::InvalidRecord(format!(
-                "ENVI Standard interleave '{value}' is not supported"
-            ))),
+            "bsq" => EnviInterleave::Bsq,
+            "bil" => EnviInterleave::Bil,
+            "bip" => EnviInterleave::Bip,
+            value => {
+                return Err(Error::InvalidRecord(format!(
+                    "ENVI Standard interleave '{value}' is not supported"
+                )))
+            }
         };
         let data_type = parse_usize(header, "data type")?;
-        let byte_order = parse_usize(header, "byte order")?;
+        let byte_order = if allow_bil_u16_missing_byte_order
+            && interleave == EnviInterleave::Bil
+            && data_type == 12
+            && header_value(header, "byte order").is_none()
+        {
+            0
+        } else {
+            parse_usize(header, "byte order")?
+        };
         let header_offset = match address_space {
             CubeAddressSpace::InMemory => parse_header_offset::<usize>(header)? as u64,
             CubeAddressSpace::Seekable => parse_header_offset::<u64>(header)?,
@@ -788,7 +822,9 @@ impl CubeLayout {
         [self.samples, self.lines, self.bands]
             .into_iter()
             .try_fold(1_u64, |values, extent| {
-                values.checked_mul(extent as u64).filter(|&value| value <= max_values)
+                values
+                    .checked_mul(extent as u64)
+                    .filter(|&value| value <= max_values)
             })
             .ok_or_else(|| Error::InvalidRecord("ENVI Standard dimensions overflow".to_string()))
     }
@@ -808,24 +844,45 @@ struct StandardCube {
 }
 
 impl StandardCube {
-    fn new(header: &BTreeMap<String, String>, layout: CubeLayout, binary_len: u64) -> Result<Self> {
-        let CubeLayout { samples, lines, bands, data_type, byte_order, .. } = layout;
-        let payload_len = binary_len.checked_sub(layout.header_offset).ok_or_else(|| {
-            Error::InvalidRecord(format!(
-                "ENVI Standard header offset {} exceeds payload length {binary_len}",
-                layout.header_offset
-            ))
-        })?;
+    fn new(
+        header: &BTreeMap<String, String>,
+        layout: CubeLayout,
+        binary_len: u64,
+        exact_length: bool,
+    ) -> Result<Self> {
+        let CubeLayout {
+            samples,
+            lines,
+            bands,
+            data_type,
+            byte_order,
+            ..
+        } = layout;
+        let payload_len = binary_len
+            .checked_sub(layout.header_offset)
+            .ok_or_else(|| {
+                Error::InvalidRecord(format!(
+                    "ENVI Standard header offset {} exceeds payload length {binary_len}",
+                    layout.header_offset
+                ))
+            })?;
         let expected_values = layout.expected_values()?;
         let (width, decode) = numeric_decoder(data_type, byte_order)?;
         let available_values = numeric_payload_len(payload_len, width)?;
-        let trailing = available_values.checked_sub(expected_values).ok_or_else(|| {
-            Error::InvalidRecord(format!(
+        let trailing = available_values
+            .checked_sub(expected_values)
+            .ok_or_else(|| {
+                Error::InvalidRecord(format!(
                 "ENVI Standard payload has {available_values} values; expected {expected_values}"
             ))
-        })?;
+            })?;
         let mut warnings = Vec::new();
         if trailing > 0 {
+            if exact_length {
+                return Err(Error::InvalidRecord(format!(
+                    "ENVI Standard payload has {available_values} values; expected exactly {expected_values}"
+                )));
+            }
             warnings.push(format!("envi_standard_payload_trailing_values:{trailing}"));
         }
         let raw_ignore_value = header_value(header, "data ignore value");
@@ -833,7 +890,10 @@ impl StandardCube {
             raw_ignore_value.and_then(|raw| parse_ignore_value(raw, data_type, byte_order));
         let (axis_values, axis_unit, axis_kind) = axis_from_header(header, bands, &mut warnings)?;
         let map_info = parse_map_info(header);
-        if let Some(rotated) = map_info.as_ref().filter(|info| info.has_unsupported_rotation) {
+        if let Some(rotated) = map_info
+            .as_ref()
+            .filter(|info| info.has_unsupported_rotation)
+        {
             let warning = if rotated.rotation.is_some() {
                 "envi_standard_unsupported_map_rotation"
             } else {
@@ -888,12 +948,16 @@ impl StandardCube {
 
     fn byte_index(&self, row: usize, col: usize, band: usize) -> u64 {
         let layout = &self.layout;
-        let (samples, lines, bands) = (layout.samples as u64, layout.lines as u64, layout.bands as u64);
+        let (samples, lines, bands) = (
+            layout.samples as u64,
+            layout.lines as u64,
+            layout.bands as u64,
+        );
         let (row, col, band) = (row as u64, col as u64, band as u64);
         let index = match layout.interleave {
-            Interleave::Bsq => (band * lines + row) * samples + col,
-            Interleave::Bil => (row * bands + band) * samples + col,
-            Interleave::Bip => (row * samples + col) * bands + band,
+            EnviInterleave::Bsq => (band * lines + row) * samples + col,
+            EnviInterleave::Bil => (row * bands + band) * samples + col,
+            EnviInterleave::Bip => (row * samples + col) * bands + band,
         };
         layout.header_offset + index * self.width as u64
     }
@@ -907,7 +971,11 @@ impl StandardCube {
         let value = self.decode.read(bytes)?;
         let ignored = matches!(self.ignore_value, Some(IgnoreValue::Decoded(sentinel))
             if value == sentinel);
-        Ok(if value.is_finite() && !ignored { value } else { f64::NAN })
+        Ok(if value.is_finite() && !ignored {
+            value
+        } else {
+            f64::NAN
+        })
     }
 
     fn make_dense_record(
@@ -919,12 +987,27 @@ impl StandardCube {
         cols: Range<usize>,
         voxels: Vec<f64>,
     ) -> Result<SpectralRecord> {
-        let CubeLayout { samples, lines, bands, interleave, .. } = self.layout;
+        let CubeLayout {
+            samples,
+            lines,
+            bands,
+            interleave,
+            ..
+        } = self.layout;
         let shape = vec![rows.len(), cols.len(), bands];
-        let axis = SpectralAxis::new(self.axis_values.clone(), &self.axis_unit, self.axis_kind.clone())?;
-        let row_coord = SpectralAxis::new(rows.map(|r| r as f64).collect(), "pixel", AxisKind::Index)?;
-        let col_coord = SpectralAxis::new(cols.map(|c| c as f64).collect(), "pixel", AxisKind::Index)?;
-        let coords = BTreeMap::from([("row".to_string(), row_coord), ("col".to_string(), col_coord)]);
+        let axis = SpectralAxis::new(
+            self.axis_values.clone(),
+            &self.axis_unit,
+            self.axis_kind.clone(),
+        )?;
+        let row_coord =
+            SpectralAxis::new(rows.map(|r| r as f64).collect(), "pixel", AxisKind::Index)?;
+        let col_coord =
+            SpectralAxis::new(cols.map(|c| c as f64).collect(), "pixel", AxisKind::Index)?;
+        let coords = BTreeMap::from([
+            ("row".to_string(), row_coord),
+            ("col".to_string(), col_coord),
+        ]);
         let signal = SpectralArray::new_nd(
             shape,
             vec!["row".to_string(), "col".to_string(), "x".to_string()],
@@ -969,7 +1052,10 @@ impl StandardCube {
 }
 
 fn parse_bad_band_list(raw: &str, bands: usize) -> Option<Vec<u8>> {
-    let flags = raw.split(',').map(parse_band_flag).collect::<Option<Vec<_>>>()?;
+    let flags = raw
+        .split(',')
+        .map(parse_band_flag)
+        .collect::<Option<Vec<_>>>()?;
     (flags.len() == bands).then_some(flags)
 }
 

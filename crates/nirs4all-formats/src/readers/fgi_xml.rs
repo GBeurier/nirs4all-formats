@@ -106,7 +106,7 @@ fn read_inner(
     let hdf5_rel = PathBuf::from(&parsed.data_reference);
     let hdf5_bytes = sidecars.read(&hdf5_rel)?;
     let hdf5_display = resolve_data_reference(name, &parsed.data_reference);
-    let file = open_hdf5(hdf5_bytes.clone(), sidecars.clone(), "FGI HDF5")?;
+    let file = open_hdf5(hdf5_bytes.as_slice(), sidecars.clone(), "FGI HDF5")?;
     let hdf5_source = SourceFile::from_bytes(&hdf5_display, &hdf5_bytes, "primary");
     let mut records = read_hdf5_records(&file, hdf5_source, reader_name)?;
     for record in &mut records {

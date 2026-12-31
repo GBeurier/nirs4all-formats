@@ -4,6 +4,12 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
+## Unreleased
+
+- Open HDF5 and MATLAB 7.3 containers with a validated user block. Resolve object references relative to the superblock.
+- Allow explicit layout expectations on ENVI scenes. Reviewed profiles can opt into the BIL file type alias, a missing little-endian declaration on unsigned BIL data, or raw zero counts on unsigned BSQ data. Preserve original header hashes.
+- Add `read_pinned_mat5` for one complete MATLAB matrix with an incomplete zlib trailer. The caller must supply the independently verified SHA-256 of the entire expanded element. Ordinary reads stay strict.
+
 ## [0.6.0] - 2026-12-30
 
 ### Changed

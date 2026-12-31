@@ -43,6 +43,31 @@ pub fn read_arrays(name: &Path, bytes: &[u8], max_decoded_bytes: u64) -> Result<
     Ok(ArrayFile { format, arrays })
 }
 
+/// Decode a MAT v5 file with an independently verified digest for a complete
+/// matrix whose zlib stream ends before its trailer. The digest covers the
+/// entire expanded miMATRIX element, including its tag. All other elements
+/// still require normal zlib integrity. Use [`read_arrays`] for ordinary files.
+///
+/// # Errors
+/// Refuses missing or duplicate matches, damaged content, an incomplete
+/// matrix or an exceeded host allowance. No bytes are synthesized.
+#[cfg(feature = "mat-arrays")]
+pub fn read_pinned_mat5(
+    bytes: &[u8],
+    max_decoded_bytes: u64,
+    matrix_sha256: [u8; 32],
+) -> Result<ArrayFile> {
+    let mut allowance = Allowance {
+        maximum: max_decoded_bytes,
+        left: max_decoded_bytes,
+    };
+    let arrays = super::matlab_arrays::mat5_arrays(bytes, &mut allowance, Some(matrix_sha256))?;
+    Ok(ArrayFile {
+        format: ArrayFormat::Mat,
+        arrays,
+    })
+}
+
 fn npz_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>> {
     let failed = |error: &dyn std::fmt::Display| {
         Error::InvalidRecord(format!("NumPy NPZ ZIP container error: {error}"))
@@ -98,13 +123,25 @@ impl Allowance {
 
     /// Decompress an array, up to the memory that is left. Its values then take their own.
     pub(super) fn read(&self, content: impl Read) -> Result<Vec<u8>> {
+        self.read_checked(content, |_| false)
+    }
+
+    pub(super) fn read_checked(
+        &self,
+        content: impl Read,
+        accept_eof: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Vec<u8>> {
         // The header of an array of no values also needs some bytes.
         let most = self.left.saturating_add(64 * 1024);
         let mut bytes = Vec::new();
-        content
-            .take(most.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| Error::InvalidRecord(format!("array decompression error: {error}")))?;
+        let result = content.take(most.saturating_add(1)).read_to_end(&mut bytes);
+        if let Err(error) = result {
+            if error.kind() != std::io::ErrorKind::UnexpectedEof || !accept_eof(&bytes) {
+                return Err(Error::InvalidRecord(format!(
+                    "array decompression error: {error}"
+                )));
+            }
+        }
         if bytes.len() as u64 > most {
             return Err(self.exceeded());
         }

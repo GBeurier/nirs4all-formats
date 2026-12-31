@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use nirs4all_formats::{
     open_envi_scene, open_path_with_options, open_with_sidecars_and_options, read_envi_calibration,
-    CubeWindow, EnviScene, Error, InMemorySidecars, ReadOptions,
+    CubeWindow, EnviByteOrder, EnviInterleave, EnviLayoutExpectation, EnviScene, EnviSceneOptions,
+    Error, InMemorySidecars, ReadOptions, SourceFile,
 };
 use sha2::{Digest, Sha256};
 
@@ -16,6 +17,145 @@ const BANDS: usize = 31;
 const OFFSET: usize = 7;
 
 const MAP_INFO: &str = "{UTM, 1, 1, 500000, 4100000, 30, 30, 50, North, WGS-84, units=Meters}";
+
+#[test]
+fn reviewed_bil_options_resolve_the_alias_and_missing_byte_order_independently() {
+    let header = "ENVI\nfile type = ENVI\nsamples = 1\nlines = 1\nbands = 2\n\
+        interleave = bil\ndata type = 12\nheader offset = 0\nwavelength = {900, 910}\n\
+        wavelength units = nm\n";
+    let header_path = Path::new("scene.hdr");
+    let binary_path = Path::new("scene.raw");
+    let bytes = [1, 2, 3, 4];
+    let expected = EnviLayoutExpectation {
+        interleave: EnviInterleave::Bil,
+        data_type: 12,
+        byte_order: EnviByteOrder::Little,
+        header_offset: 0,
+        exact_length: true,
+    };
+    let open = |hdr: &str, data: &[u8], options: &EnviSceneOptions| {
+        EnviScene::new_with_options(
+            header_path,
+            hdr.as_bytes(),
+            binary_path,
+            Cursor::new(data.to_vec()),
+            options,
+        )
+    };
+    let mut options = EnviSceneOptions {
+        expected_layout: Some(expected),
+        ..EnviSceneOptions::default()
+    };
+    let alias = format!("{header}byte order = 0\n");
+    let missing = header.replace("file type = ENVI\n", "file type = ENVI Standard\n");
+    assert!(open(&alias, &bytes, &options).is_err());
+    assert!(open(&missing, &bytes, &options).is_err());
+    options.allow_bil_envi_alias = true;
+    assert!(open(&alias, &bytes, &options).is_ok());
+    assert!(open(header, &bytes, &options).is_err());
+    options.allow_bil_u16_missing_byte_order = true;
+    let mut scene = open(header, &bytes, &options).unwrap();
+    let record = scene
+        .read_window(CubeWindow::new(0, None, 0, None))
+        .unwrap();
+    assert_eq!(record.signals["spectrum"].values, [513.0, 1027.0]);
+    assert_eq!(record.signals["spectrum"].axis.values, [900.0, 910.0]);
+    assert_eq!(
+        record.provenance.sources[0],
+        SourceFile::from_bytes(header_path, header.as_bytes(), "header")
+    );
+    assert_eq!(record.metadata["envi"]["file_type"], "ENVI");
+    assert_eq!(
+        record.provenance.warnings,
+        [
+            "envi_bil_file_type_alias",
+            "envi_bil_u16_defaulted_little_endian"
+        ]
+    );
+
+    let conflict = format!("{header}byte order = 1\n");
+    assert!(open(&conflict, &bytes, &options)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("expected ENVI byte order 0"));
+    let wrong_interleave = header.replace("interleave = bil", "interleave = bsq");
+    assert!(open(&wrong_interleave, &bytes, &options).is_err());
+    let wrong_type = missing.replace("data type = 12", "data type = 4");
+    let without_expected = EnviSceneOptions {
+        expected_layout: None,
+        ..options
+    };
+    assert!(open(&wrong_type, &bytes, &without_expected)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("missing byte order"));
+    let offset = header.replace("header offset = 0", "header offset = 1");
+    assert!(open(&offset, &bytes, &options)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("expected ENVI header offset declaration 0"));
+    assert!(open(header, &[1, 2], &options).is_err());
+    assert!(open(header, &[1, 2, 3, 4, 5, 6], &options)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("expected exactly 2"));
+}
+
+#[test]
+fn reviewed_bsq_option_preserves_zero_counts_without_changing_default_missingness() {
+    let header = "ENVI\nfile type = ENVI Standard\nsamples = 2\nlines = 1\nbands = 1\n\
+        interleave = bsq\ndata type = 12\nbyte order = 0\nheader offset = 0\n\
+        data ignore value = 0.000e0\n";
+    let path = Path::new("masked.hdr");
+    let binary = Path::new("masked.raw");
+    let bytes = [0, 0, 1, 2];
+    let window = CubeWindow::new(0, None, 0, None);
+    let mut strict = EnviScene::new(path, header.as_bytes(), binary, Cursor::new(bytes)).unwrap();
+    assert!(strict.read_window(window.clone()).unwrap().signals["spectrum"].values[0].is_nan());
+    let options = EnviSceneOptions {
+        preserve_bsq_u16_zero: true,
+        ..EnviSceneOptions::default()
+    };
+    let counts = ReadCounts::default();
+    let mut raw = EnviScene::with_verified_sha256_and_options(
+        path,
+        header.as_bytes(),
+        binary,
+        MeasuredSource {
+            bytes: Cursor::new(&bytes),
+            counts: counts.clone(),
+        },
+        Sha256::digest(bytes).into(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(counts.get(), (0, 0, 0));
+    let record = raw.read_window(window).unwrap();
+    assert_eq!(record.signals["spectrum"].values, [0.0, 513.0]);
+    assert_eq!(record.metadata["envi"]["data_ignore_value"], 0);
+    assert!(record
+        .provenance
+        .warnings
+        .iter()
+        .any(|warning| warning == "envi_bsq_u16_preserved_zero_ignore_value"));
+    for conflicting in [
+        header.replace("bsq", "bil"),
+        header.replace("0.000e0", "513"),
+    ] {
+        assert!(EnviScene::new_with_options(
+            path,
+            conflicting.as_bytes(),
+            binary,
+            Cursor::new(bytes),
+            &options
+        )
+        .is_err());
+    }
+}
 
 type ReadCounts = Rc<Cell<(usize, usize, usize)>>;
 

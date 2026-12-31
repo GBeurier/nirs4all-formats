@@ -11,7 +11,7 @@ use hdf5_reader::{Dataset, Datatype, H5Type};
 use nirs4all_formats_core::{ArrayNumbers, ArrayValues, Error, FileArray, NumberKind, Result};
 
 use super::arrays::{reason, row_by_row, Allowance, TEXT_SIZE};
-use super::hdf5_helpers::open_hdf5;
+use super::hdf5_helpers::{hdf5_start, open_hdf5};
 use super::mat5::{
     char_rows, dims_product, each_mat5_matrix, mat5_ascii, mat5_char_rows, mat5_content, mat5_i32,
     mat5_numeric_values, read_mat5_dims, read_mat5_flags, read_mat5_name, read_mat5_subelement,
@@ -20,31 +20,20 @@ use super::mat5::{
 use super::util::IntoF64;
 use crate::sidecars::NoSidecars;
 
-pub(super) const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
-
 const COMPLEX: &str = "it holds complex numbers";
 const CELLS: &str = "it is a cell array, and one of its cells is no text of one row";
 const OBJECT: &str = "it is an object or a function: save a string array with cellstr()";
 const SPARSE: &str = "it is a sparse matrix: save it with full()";
 
 pub(super) fn mat_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>> {
-    if let Some(start) = hdf5_start(bytes) {
-        return mat73_arrays(&bytes[start..], allowance);
+    if hdf5_start(bytes).is_some() {
+        return mat73_arrays(bytes, allowance);
     }
     // MATLAB 4 has no header: the type of its first array, below 5000, leaves a zero byte.
     if bytes.iter().take(4).any(|byte| *byte == 0) {
         return mat4_arrays(bytes, allowance);
     }
-    mat5_arrays(bytes, allowance)
-}
-
-/// Where the HDF5 content of a MATLAB 7.3 file starts: MATLAB writes its own header before it.
-fn hdf5_start(bytes: &[u8]) -> Option<usize> {
-    let doubled = std::iter::successors(Some(512_usize), |start| start.checked_mul(2));
-    std::iter::once(0)
-        .chain(doubled)
-        .take_while(|start| *start < bytes.len())
-        .find(|start| bytes[*start..].starts_with(HDF5_MAGIC))
+    mat5_arrays(bytes, allowance, None)
 }
 
 /// The numbers of an array that the file stores column by column.
@@ -85,11 +74,31 @@ fn kind_of(stored: Mat5DataType) -> NumberKind {
     }
 }
 
-fn mat5_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>> {
+pub(super) fn mat5_arrays(
+    bytes: &[u8],
+    allowance: &mut Allowance,
+    pin: Option<[u8; 32]>,
+) -> Result<Vec<FileArray>> {
     let (endian, content) = mat5_content(bytes)?;
     // Each decompressed array is bounded by the whole allowance: its numbers then take their part.
     let whole = allowance.clone();
-    let inflate = |data: &[u8]| whole.read(ZlibDecoder::new(data));
+    let matched = std::cell::Cell::new(false);
+    let inflate = |data: &[u8]| {
+        whole.read_checked(ZlibDecoder::new(data), |expanded| {
+            use sha2::{Digest, Sha256};
+            let Some(expected) = pin else {
+                return false;
+            };
+            let mut end = 0;
+            let Ok((tag, _)) = read_mat5_subelement(expanded, &mut end, endian) else {
+                return false;
+            };
+            tag.data_type == Mat5DataType::Matrix
+                && end == expanded.len()
+                && <[u8; 32]>::from(Sha256::digest(expanded)) == expected
+                && !matched.replace(true)
+        })
+    };
     let mut arrays = Vec::new();
     each_mat5_matrix(content, endian, &inflate, &mut |data| {
         let array = mat5_array(data, endian, allowance)?;
@@ -99,6 +108,11 @@ fn mat5_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>
         }
         Ok(())
     })?;
+    if pin.is_some() && !matched.get() {
+        return Err(Error::InvalidRecord(
+            "MATLAB file has no matching incomplete zlib stream".into(),
+        ));
+    }
     Ok(arrays)
 }
 
@@ -265,7 +279,7 @@ fn mat4_texts(
 fn mat73_arrays(bytes: &[u8], allowance: &mut Allowance) -> Result<Vec<FileArray>> {
     let failed =
         |error: hdf5_reader::error::Error| Error::InvalidRecord(format!("MATLAB 7.3: {error}"));
-    let file = open_hdf5(bytes.to_vec(), Arc::new(NoSidecars), "MATLAB 7.3")?;
+    let file = open_hdf5(bytes, Arc::new(NoSidecars), "MATLAB 7.3")?;
     let root = file.root_group().map_err(failed)?;
     let (groups, datasets) = root.members().map_err(failed)?;
     // MATLAB keeps the content of its cells and objects in `#refs#` and `#subsystem#`.

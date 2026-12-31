@@ -11,13 +11,11 @@ use nirs4all_formats_core::{
 use serde_json::json;
 
 use crate::readers::hdf5::read_numeric_vec;
-use crate::readers::hdf5_helpers::open_hdf5;
+use crate::readers::hdf5_helpers::{hdf5_start, open_hdf5};
 use crate::readers::util::{safe_signal_name, single_signal_record, SingleSignalSpec};
 use crate::registry::ReadOptions;
 use crate::sidecars::FsSidecars;
 use crate::Reader;
-
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
 
 pub struct AllotropeAdfReader;
 
@@ -32,7 +30,7 @@ impl Reader for AllotropeAdfReader {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if ext != "adf" || !head.starts_with(HDF5_MAGIC) {
+        if ext != "adf" || hdf5_start(head).is_none() {
             return None;
         }
         Some(FormatProbe::new(
@@ -67,7 +65,7 @@ impl Reader for AllotropeAdfReader {
     ) -> Result<Vec<SpectralRecord>> {
         options.require_default(self.name())?;
         let source = SourceFile::from_bytes(name, bytes, "primary");
-        let file = open_hdf5(bytes.to_vec(), sidecars.clone(), "ADF HDF5 open error")?;
+        let file = open_hdf5(bytes, sidecars.clone(), "ADF HDF5 open error")?;
         read_adf_records(&file, source, self.name())
     }
 }

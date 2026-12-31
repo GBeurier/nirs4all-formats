@@ -2,11 +2,13 @@
 
 use super::{
     binary_relative_path, header_value, paired_rel_paths, parse_bad_band_list, parse_envi_header,
-    parse_usize, CubeAddressSpace, CubeLayout, Interleave, StandardCube, CUBE_CONTEXT,
-    CUBE_EXTENSIONS, READER,
+    parse_exact_integer, parse_usize, CubeAddressSpace, CubeLayout, EnviInterleave, StandardCube,
+    CUBE_CONTEXT, CUBE_EXTENSIONS, READER,
 };
 use crate::registry::cube_region;
-use crate::{CubeWindow, Error, FsSidecars, ReadOptions, Result, SidecarResolver, SourceFile, SpectralRecord};
+use crate::{
+    CubeWindow, Error, FsSidecars, ReadOptions, Result, SidecarResolver, SourceFile, SpectralRecord,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -16,6 +18,55 @@ use std::ops::Range;
 use std::path::Path;
 
 const CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Byte order of the stored ENVI measurements.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnviByteOrder {
+    Little,
+    Big,
+}
+
+impl EnviByteOrder {
+    fn code(self) -> usize {
+        match self {
+            Self::Little => 0,
+            Self::Big => 1,
+        }
+    }
+}
+
+/// Required characteristics of an explicitly paired raster.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnviLayoutExpectation {
+    pub interleave: EnviInterleave,
+    /// Numeric ENVI data type code, for example 12 for unsigned 16-bit integers.
+    pub data_type: usize,
+    pub byte_order: EnviByteOrder,
+    pub header_offset: u64,
+    /// Require the declared offset plus exactly the number of bytes occupied by the raster.
+    pub exact_length: bool,
+}
+
+/// Admission and decoding options for explicitly paired ENVI raster inputs.
+///
+/// The default matches [`EnviScene::new`]. Variants require explicit opt-in.
+/// Configuration does not affect the ENVI reader registry or file detection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnviSceneOptions {
+    /// Require matching layout, including an explicit interleave and header offset.
+    pub expected_layout: Option<EnviLayoutExpectation>,
+    /// Accept `file type = ENVI` for band-interleaved-by-line rasters.
+    pub allow_bil_envi_alias: bool,
+    /// Use little endian when a BIL unsigned 16-bit raster omits its byte-order field.
+    /// A declared order remains authoritative and must match any expected layout.
+    pub allow_bil_u16_missing_byte_order: bool,
+    /// Keep a declared zero sentinel as a raw count in a BSQ unsigned 16-bit raster.
+    /// This mode refuses other layouts or conflicting sentinel declarations.
+    pub preserve_bsq_u16_zero: bool,
+}
 
 /// Declared ENVI Standard measurement metadata in source band order.
 ///
@@ -43,7 +94,7 @@ pub struct EnviCalibration {
 /// scale factor must be finite and positive. Malformed declarations identify the
 /// offending field. No values are inferred for absent fields.
 pub fn read_envi_calibration(header_bytes: &[u8]) -> Result<EnviCalibration> {
-    let header = standard_header(header_bytes)?;
+    let header = standard_header(header_bytes, false)?;
     let bands = parse_usize(&header, "bands")?;
     EnviCalibration::from_header(&header, bands).map_err(Error::InvalidRecord)
 }
@@ -107,13 +158,17 @@ fn wavelength_unit(raw: &str) -> String {
     canonical.to_owned()
 }
 
-fn standard_header(bytes: &[u8]) -> Result<BTreeMap<String, String>> {
+fn standard_header(bytes: &[u8], allow_bil_envi_alias: bool) -> Result<BTreeMap<String, String>> {
     let text = String::from_utf8_lossy(bytes);
     let header = parse_envi_header(&text);
-    if text.trim_start().starts_with("ENVI")
-        && header_value(&header, "file type")
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("ENVI Standard"))
-    {
+    let accepted = header_value(&header, "file type").is_some_and(|kind| {
+        kind.eq_ignore_ascii_case("ENVI Standard")
+            || (allow_bil_envi_alias
+                && kind.eq_ignore_ascii_case("ENVI")
+                && header_value(&header, "interleave")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("bil")))
+    });
+    if text.trim_start().starts_with("ENVI") && accepted {
         Ok(header)
     } else {
         Err(Error::InvalidRecord(
@@ -147,8 +202,35 @@ impl<S: Read + Seek> EnviScene<S> {
         binary_path: &Path,
         source: S,
     ) -> Result<Self> {
-        let header = standard_header(header_bytes)?;
-        Self::bind(header_path, header_bytes, binary_path, source, &header, None)
+        Self::new_with_options(
+            header_path,
+            header_bytes,
+            binary_path,
+            source,
+            &EnviSceneOptions::default(),
+        )
+    }
+
+    /// Bind an explicitly paired raster with caller-supplied admission options.
+    ///
+    /// The original header and full companion are fingerprinted for provenance.
+    pub fn new_with_options(
+        header_path: &Path,
+        header_bytes: &[u8],
+        binary_path: &Path,
+        source: S,
+        options: &EnviSceneOptions,
+    ) -> Result<Self> {
+        let header = standard_header(header_bytes, options.allow_bil_envi_alias)?;
+        Self::bind(
+            header_path,
+            header_bytes,
+            binary_path,
+            source,
+            &header,
+            None,
+            options,
+        )
     }
 
     /// Bind the same immutable companion using a SHA-256 previously verified by the caller.
@@ -163,7 +245,29 @@ impl<S: Read + Seek> EnviScene<S> {
         source: S,
         sha256: [u8; 32],
     ) -> Result<Self> {
-        let header = standard_header(header_bytes)?;
+        Self::with_verified_sha256_and_options(
+            header_path,
+            header_bytes,
+            binary_path,
+            source,
+            sha256,
+            &EnviSceneOptions::default(),
+        )
+    }
+
+    /// Bind an explicitly paired raster and attest a verified companion digest.
+    ///
+    /// The digest must cover all companion bytes. Admission reads only the length
+    /// of the companion, and applies the same checks as [`Self::new_with_options`].
+    pub fn with_verified_sha256_and_options(
+        header_path: &Path,
+        header_bytes: &[u8],
+        binary_path: &Path,
+        source: S,
+        sha256: [u8; 32],
+        options: &EnviSceneOptions,
+    ) -> Result<Self> {
+        let header = standard_header(header_bytes, options.allow_bil_envi_alias)?;
         Self::bind(
             header_path,
             header_bytes,
@@ -171,6 +275,7 @@ impl<S: Read + Seek> EnviScene<S> {
             source,
             &header,
             Some(sha256),
+            options,
         )
     }
 
@@ -181,14 +286,39 @@ impl<S: Read + Seek> EnviScene<S> {
         mut source: S,
         header: &BTreeMap<String, String>,
         verified_sha256: Option<[u8; 32]>,
+        options: &EnviSceneOptions,
     ) -> Result<Self> {
         let io_error = |source| Error::Io {
             path: binary_path.to_path_buf(),
             source,
         };
-        let layout = CubeLayout::from_header(header, CubeAddressSpace::Seekable)?;
+        let layout = CubeLayout::from_header(
+            header,
+            CubeAddressSpace::Seekable,
+            options.allow_bil_u16_missing_byte_order,
+        )?;
+        if let Some(expected) = &options.expected_layout {
+            expect_layout(header, &layout, expected)?;
+        }
         let binary_len = source.seek(SeekFrom::End(0)).map_err(io_error)?;
-        let cube = StandardCube::new(header, layout, binary_len)?;
+        let mut cube = StandardCube::new(
+            header,
+            layout,
+            binary_len,
+            options
+                .expected_layout
+                .is_some_and(|layout| layout.exact_length),
+        )?;
+        if header_value(header, "file type").is_some_and(|kind| kind.eq_ignore_ascii_case("ENVI")) {
+            cube.warnings.push("envi_bil_file_type_alias".into());
+        }
+        if header_value(header, "byte order").is_none() {
+            cube.warnings
+                .push("envi_bil_u16_defaulted_little_endian".into());
+        }
+        if options.preserve_bsq_u16_zero {
+            preserve_zero(header, &mut cube)?;
+        }
         let calibration = EnviCalibration::from_header(header, cube.layout.bands);
         let digest = match verified_sha256 {
             Some(digest) => digest,
@@ -230,45 +360,52 @@ impl<S: Read + Seek> EnviScene<S> {
 
     /// Read one window as a dense record with original pixel coordinates and band order.
     ///
-    /// Voxels use the same normalized values and missingness as the ordinary ENVI
+    /// By default, voxels use the same values and missingness as the ordinary ENVI
     /// decoder. Output is C-order, with bands contiguous for each pixel.
     pub fn read_window(&mut self, window: CubeWindow) -> Result<SpectralRecord> {
         let (rows, cols) = self.region(&window)?;
         let bands = self.cube.layout.bands;
         let row_values = cols.len().checked_mul(bands).ok_or_else(window_too_large)?;
-        let voxel_count = rows.len().checked_mul(row_values).ok_or_else(window_too_large)?;
+        let voxel_count = rows
+            .len()
+            .checked_mul(row_values)
+            .ok_or_else(window_too_large)?;
         let mut voxels = Vec::new();
-        voxels.try_reserve_exact(voxel_count).map_err(|_| window_too_large())?;
+        voxels
+            .try_reserve_exact(voxel_count)
+            .map_err(|_| window_too_large())?;
         voxels.resize(voxel_count, 0.0);
 
         let interleave = self.cube.layout.interleave;
         let width = self.cube.width;
         let span_values = match interleave {
-            Interleave::Bip => row_values,
-            Interleave::Bsq | Interleave::Bil => cols.len(),
+            EnviInterleave::Bip => row_values,
+            EnviInterleave::Bsq | EnviInterleave::Bil => cols.len(),
         };
         let mut scratch = vec![0; span_values.min(CHUNK_BYTES / width) * width];
         let mut read_band_row = |scene: &mut Self, row: usize, band: usize| {
             let start = (row - rows.start) * row_values;
-            let destinations = voxels[start + band..start + row_values].iter_mut().step_by(bands);
+            let destinations = voxels[start + band..start + row_values]
+                .iter_mut()
+                .step_by(bands);
             scene.read_span(&mut scratch, row, cols.start, band, destinations)
         };
         match interleave {
-            Interleave::Bsq => {
+            EnviInterleave::Bsq => {
                 for band in 0..bands {
                     for row in rows.clone() {
                         read_band_row(self, row, band)?;
                     }
                 }
             }
-            Interleave::Bil => {
+            EnviInterleave::Bil => {
                 for row in rows.clone() {
                     for band in 0..bands {
                         read_band_row(self, row, band)?;
                     }
                 }
             }
-            Interleave::Bip => {
+            EnviInterleave::Bip => {
                 for (row, destinations) in rows.clone().zip(voxels.chunks_exact_mut(row_values)) {
                     self.read_span(&mut scratch, row, cols.start, 0, destinations.iter_mut())?;
                 }
@@ -287,7 +424,9 @@ impl<S: Read + Seek> EnviScene<S> {
     fn region(&self, window: &CubeWindow) -> Result<(Range<usize>, Range<usize>)> {
         let [lines, samples, bands] = self.shape();
         if bands == 0 {
-            return Err(Error::InvalidRecord("ENVI Standard cube has no bands".to_string()));
+            return Err(Error::InvalidRecord(
+                "ENVI Standard cube has no bands".to_string(),
+            ));
         }
         let options = ReadOptions::default().with_cube_window(window.clone());
         cube_region(&options, lines, samples, CUBE_CONTEXT)
@@ -307,7 +446,9 @@ impl<S: Read + Seek> EnviScene<S> {
         };
         let offset = self.cube.byte_index(row, col, band);
         let width = self.cube.width;
-        self.source.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+        self.source
+            .seek(SeekFrom::Start(offset))
+            .map_err(io_error)?;
         while values.len() > 0 {
             let byte_len = values.len().min(scratch.len() / width) * width;
             let chunk = &mut scratch[..byte_len];
@@ -318,6 +459,60 @@ impl<S: Read + Seek> EnviScene<S> {
         }
         Ok(())
     }
+}
+
+fn expect_layout(
+    header: &BTreeMap<String, String>,
+    layout: &CubeLayout,
+    expected: &EnviLayoutExpectation,
+) -> Result<()> {
+    if header_value(header, "interleave").is_none() || layout.interleave != expected.interleave {
+        return Err(Error::InvalidRecord(format!(
+            "expected ENVI interleave declaration {}",
+            expected.interleave.as_str()
+        )));
+    }
+    if layout.data_type != expected.data_type {
+        return Err(Error::InvalidRecord(format!(
+            "expected ENVI data type {}",
+            expected.data_type
+        )));
+    }
+    if layout.byte_order != expected.byte_order.code() {
+        return Err(Error::InvalidRecord(format!(
+            "expected ENVI byte order {}",
+            expected.byte_order.code()
+        )));
+    }
+    if header_value(header, "header offset").is_none()
+        || layout.header_offset != expected.header_offset
+    {
+        return Err(Error::InvalidRecord(format!(
+            "expected ENVI header offset declaration {}",
+            expected.header_offset
+        )));
+    }
+    Ok(())
+}
+
+fn preserve_zero(header: &BTreeMap<String, String>, cube: &mut StandardCube) -> Result<()> {
+    if cube.layout.interleave != EnviInterleave::Bsq || cube.layout.data_type != 12 {
+        return Err(Error::InvalidRecord(
+            "ENVI zero preservation requires a BSQ unsigned 16-bit raster".into(),
+        ));
+    }
+    if header_value(header, "data ignore value")
+        .is_some_and(|raw| parse_exact_integer(raw) != Some(0))
+    {
+        return Err(Error::InvalidRecord(
+            "ENVI zero preservation requires an absent or zero data ignore value".into(),
+        ));
+    }
+    if cube.ignore_value.take().is_some() {
+        cube.warnings
+            .push("envi_bsq_u16_preserved_zero_ignore_value".into());
+    }
+    Ok(())
 }
 
 fn window_too_large() -> Error {
@@ -355,10 +550,12 @@ pub fn open_envi_scene(path: &Path) -> Result<EnviScene<File>> {
     let sidecars = FsSidecars::new(base);
     let header_path = sidecars.resolve(&header_rel);
     let header_bytes = sidecars.read(&header_rel)?;
-    let header = standard_header(&header_bytes)?;
-    let binary_rel = binary_relative_path(path, data_hint_rel, &header, CUBE_EXTENSIONS, |candidate| {
-        sidecars.contains(candidate)
-    })?;
+    let options = EnviSceneOptions::default();
+    let header = standard_header(&header_bytes, options.allow_bil_envi_alias)?;
+    let binary_rel =
+        binary_relative_path(path, data_hint_rel, &header, CUBE_EXTENSIONS, |candidate| {
+            sidecars.contains(candidate)
+        })?;
     let binary_path = sidecars.resolve(&binary_rel);
     let io_error = |source| Error::Io {
         path: binary_path.clone(),
@@ -368,5 +565,13 @@ pub fn open_envi_scene(path: &Path) -> Result<EnviScene<File>> {
     if source.metadata().map_err(io_error)?.is_dir() {
         return Err(io_error(io::Error::from(io::ErrorKind::IsADirectory)));
     }
-    EnviScene::bind(&header_path, &header_bytes, &binary_path, source, &header, None)
+    EnviScene::bind(
+        &header_path,
+        &header_bytes,
+        &binary_path,
+        source,
+        &header,
+        None,
+        &options,
+    )
 }

@@ -10,13 +10,12 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
-use crate::readers::hdf5_helpers::open_hdf5;
+use crate::readers::hdf5_helpers::{hdf5_start, open_hdf5};
 use crate::readers::util::{provenance, safe_signal_name, signal_type_from_label, IntoF64};
 use crate::registry::ReadOptions;
 use crate::sidecars::FsSidecars;
 use crate::Reader;
 
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
 const SPECTRA_DATASET_NAMES: &[&str] = &[
     "spectra",
     "spectrum",
@@ -70,7 +69,7 @@ impl Reader for Hdf5Reader {
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "h5" | "hdf5") || !head.starts_with(HDF5_MAGIC) {
+        if !matches!(ext.as_str(), "h5" | "hdf5") || hdf5_start(head).is_none() {
             return None;
         }
         Some(FormatProbe::new(
@@ -105,7 +104,7 @@ impl Reader for Hdf5Reader {
     ) -> Result<Vec<SpectralRecord>> {
         options.require_default(self.name())?;
         let source = SourceFile::from_bytes(name, bytes, "primary");
-        let file = open_hdf5(bytes.to_vec(), sidecars.clone(), "HDF5 open error")?;
+        let file = open_hdf5(bytes, sidecars.clone(), "HDF5 open error")?;
         read_hdf5_records(&file, source, self.name())
     }
 }

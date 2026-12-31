@@ -263,7 +263,7 @@ fn read_netcdf4_hdf5_records(
     sidecars: &Arc<dyn SidecarResolver>,
     original_error: Error,
 ) -> Result<Vec<SpectralRecord>> {
-    let hdf5_file = open_hdf5(bytes.to_vec(), sidecars.clone(), "NetCDF4/HDF5 open error")?;
+    let hdf5_file = open_hdf5(bytes, sidecars.clone(), "NetCDF4/HDF5 open error")?;
     let andi_markers = hdf5_andi_ms_markers(&hdf5_file);
     if andi_markers.len() >= ANDI_MS_MIN_MARKERS {
         return Err(Error::InvalidRecord(format!(

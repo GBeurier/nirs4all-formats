@@ -26,8 +26,13 @@ pub use nirs4all_formats_core::{
     Result, SidecarResolver, SignalOutline, SignalType, SourceFile, SpectralArray, SpectralAxis,
     SpectralRecord, RECORD_SCHEMA_VERSION,
 };
+#[cfg(any(feature = "fmt-hdf5", feature = "mat-arrays"))]
+pub use readers::open_hdf5_bytes;
+#[cfg(feature = "mat-arrays")]
+pub use readers::read_pinned_mat5;
 pub use readers::{
-    open_envi_scene, read_arrays, read_envi_calibration, EnviCalibration, EnviScene,
+    open_envi_scene, read_arrays, read_envi_calibration, EnviByteOrder, EnviCalibration,
+    EnviInterleave, EnviLayoutExpectation, EnviScene, EnviSceneOptions,
 };
 pub use registry::{
     builtin_probes, open_bytes, open_bytes_with_options, open_path, open_path_with_options,

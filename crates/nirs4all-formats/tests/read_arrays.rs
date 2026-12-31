@@ -199,6 +199,7 @@ fn a_matlab_file_names_the_feature_that_is_off() {
 #[cfg(feature = "mat-arrays")]
 mod matlab {
     use super::*;
+    use nirs4all_formats::open_hdf5_bytes;
 
     fn fixture(name: &str) -> ArrayFile {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matlab_arrays");
@@ -277,6 +278,24 @@ mod matlab {
         );
     }
 
+    #[test]
+    fn hdf5_byte_opener_reads_original_matlab_user_blocks() {
+        let bytes = include_bytes!("fixtures/matlab_arrays/testhdf5_7.4_GLNX86.mat");
+        let file = open_hdf5_bytes(bytes).unwrap();
+        assert_eq!(file.superblock().base_address, 512);
+        let dataset = file.dataset("/testdouble").unwrap();
+        let values = dataset.read_array::<f64>().unwrap();
+        assert_eq!(values.iter().copied().collect::<Vec<_>>(), quarter_turns());
+
+        // This fixture uses a version-0 superblock and an eight-byte base address.
+        let mut malformed = bytes.to_vec();
+        malformed[512 + 24..512 + 32].fill(0);
+        assert!(matches!(
+            open_hdf5_bytes(&malformed),
+            Err(error) if error.to_string().contains("differs from its signature offset")
+        ));
+    }
+
     /// One matrix of MATLAB 4: the type, the lengths, the name and the content.
     fn matlab4(kind: i32, rows: i32, columns: i32, imaginary: i32, content: &[u8]) -> Vec<u8> {
         let mut bytes = bytes_of(&[kind, rows, columns, imaginary, 2].map(i32::to_le_bytes));
@@ -305,4 +324,44 @@ mod matlab {
             .contains("damaged"));
         assert!(read("a.mat", &[]).unwrap_err().contains("too short"));
     }
+}
+
+#[test]
+#[cfg(feature = "mat-arrays")]
+fn incomplete_zlib_requires_one_complete_independently_pinned_matrix() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use nirs4all_formats::read_pinned_mat5;
+    use sha2::{Digest, Sha256};
+    // Little-endian scalar double named X, including its miMATRIX tag.
+    let mut expanded = bytes_of(
+        &[14_u32, 56, 6, 8, 6, 0, 5, 8, 1, 1, 0x0001_0001, 88, 9, 8].map(u32::to_le_bytes),
+    );
+    expanded.extend(2.5_f64.to_le_bytes());
+    let file = |data: &[u8], missing: usize| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut file = vec![b' '; 126];
+        file.extend(b"IM");
+        file.extend(15_u32.to_le_bytes());
+        file.extend(((compressed.len() - missing) as u32).to_le_bytes());
+        file.extend(&compressed[..compressed.len() - missing]);
+        file
+    };
+    let pin = Sha256::digest(&expanded).into();
+    let original = file(&expanded, 0);
+    assert!(read("sample.mat", &original).is_ok());
+    assert!(read_pinned_mat5(&original, 1024, pin).is_err());
+    let mut short = file(&expanded, 4);
+    assert!(read("sample.mat", &short).is_err());
+    assert!(read_pinned_mat5(&short, 1024, [0; 32]).is_err());
+    assert!(read_pinned_mat5(&short, 0, pin).is_err());
+    let decoded = read_pinned_mat5(&short, 1024, pin).unwrap();
+    assert_eq!(decoded.arrays[0].name, "X");
+    assert_eq!(content(&decoded.arrays[0]).2, [2.5]);
+    short.extend_from_within(128..);
+    assert!(read_pinned_mat5(&short, 1024, pin).is_err());
+    expanded.pop();
+    let broken = file(&expanded, 4);
+    assert!(read_pinned_mat5(&broken, 1024, Sha256::digest(&expanded).into()).is_err());
 }
