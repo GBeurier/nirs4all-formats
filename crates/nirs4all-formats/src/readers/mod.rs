@@ -103,3 +103,6 @@ pub use envi_sli::{
 };
 #[cfg(any(feature = "fmt-hdf5", feature = "mat-arrays"))]
 pub use hdf5_helpers::open_hdf5_bytes;
+
+#[cfg(feature = "fmt-parquet")]
+pub use self::parquet::parquet_batches;

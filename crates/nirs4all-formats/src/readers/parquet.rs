@@ -264,3 +264,71 @@ fn string_value(array: &dyn Array, row: usize) -> Result<Option<String>> {
         ))
     }
 }
+
+/// Decode Parquet tables without interpreting fields as a spectral matrix.
+/// An empty selection keeps all root fields. Returned columns stay in file order.
+/// This also supports keyed vector columns used by precision companions.
+pub fn parquet_batches(
+    bytes: Bytes,
+    columns: &[&str],
+    batch_size: usize,
+) -> Result<parquet::arrow::arrow_reader::ParquetRecordBatchReader> {
+    if batch_size == 0 {
+        return Err(Error::InvalidRecord(
+            "Parquet batch size must be positive".into(),
+        ));
+    }
+    let invalid = |e: parquet::errors::ParquetError| {
+        Error::InvalidRecord(format!("Parquet reader error: {e}"))
+    };
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new(bytes).map_err(invalid)?;
+    if !columns.is_empty() {
+        let indices = columns
+            .iter()
+            .map(|name| {
+                builder
+                    .schema()
+                    .index_of(name)
+                    .map_err(|e| Error::InvalidRecord(e.to_string()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), indices);
+        builder = builder.with_projection(mask);
+    }
+    builder.with_batch_size(batch_size).build().map_err(invalid)
+}
+
+#[cfg(test)]
+mod projected_tables {
+    use super::*;
+    use arrow_array::{ArrayRef, RecordBatch};
+    use std::sync::Arc;
+
+    #[test]
+    fn projection_keeps_exact_keys_and_rejects_missing_columns() {
+        let ids: ArrayRef = Arc::new(StringArray::from(vec!["01", "1"]));
+        let batch = RecordBatch::try_from_iter([("id", ids.clone()), ("ignored", ids)]).unwrap();
+        let mut file = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut file, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let bytes = Bytes::from(file);
+        assert!(parquet_batches(bytes.clone(), &["missing"], 1).is_err());
+        assert!(parquet_batches(bytes.clone(), &[], 0).is_err());
+        let mut rows = parquet_batches(bytes, &["id"], 1).unwrap();
+        for expected in ["01", "1"] {
+            let b = rows.next().unwrap().unwrap();
+            assert_eq!(b.num_columns(), 1);
+            assert_eq!(
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(0),
+                expected
+            );
+        }
+        assert!(rows.next().is_none());
+    }
+}

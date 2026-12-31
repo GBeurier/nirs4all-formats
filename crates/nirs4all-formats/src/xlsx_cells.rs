@@ -498,12 +498,22 @@ pub fn decode_xlsx_cells(
     let mut workbook: Xlsx<_> = Xlsx::new(Cursor::new(bytes)).map_err(decode_error)?;
     // C5: worksheet overlay/resolution begins only after calamine initialization.
     let paths = sheet_paths(&mut archive, &cache)?;
-    let sheet_names = workbook.sheet_names();
+    let mut sheet_names = workbook.sheet_names();
     if paths.iter().map(|(name, _)| name).ne(sheet_names.iter()) {
         return Err(decode_error(
             "ordered overlay sheet names differ from calamine",
         ));
     }
+    // Chart tabs have no cell grid. Compare the complete tab order above, then
+    // expose only the worksheet inventory that can be decoded into cells.
+    let mut paths = paths;
+    let tabs = workbook.sheets_metadata();
+    paths.retain(|(name, _)| {
+        !tabs
+            .iter()
+            .any(|tab| tab.name == *name && tab.typ == calamine::SheetType::ChartSheet)
+    });
+    sheet_names = paths.iter().map(|(name, _)| name.clone()).collect();
     let epoch_1904 = workbook.has_1904_epoch();
     let mut sheets = Vec::new();
     for (name, path) in paths {

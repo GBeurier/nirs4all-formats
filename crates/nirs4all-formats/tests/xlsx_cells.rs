@@ -702,3 +702,38 @@ fn sheet_order_and_source_provenance_are_stable() {
         ["Z & A", "A"]
     );
 }
+
+#[test]
+fn chart_tabs_do_not_hide_data_worksheets() {
+    let source = book("<row><c><v>42</v></c></row>", &[]);
+    let mut zip = ZipArchive::new(Cursor::new(source)).unwrap();
+    let mut parts = Vec::new();
+    for index in 0..zip.len() {
+        let mut part = zip.by_index(index).unwrap();
+        let mut data = String::new();
+        part.read_to_string(&mut data).unwrap();
+        if part.name().unwrap() == "xl/workbook.xml" {
+            data = data.replace(
+                "<sheets>",
+                r#"<sheets><sheet name="Graph" sheetId="2" r:id="chart"/>"#,
+            );
+        } else if part.name().unwrap() == "xl/_rels/workbook.xml.rels" {
+            data = data.replace("</Relationships>", &format!(r#"<Relationship Id="chart" Type="{REL}/chartsheet" Target="chartsheets/s.xml"/></Relationships>"#));
+        }
+        parts.push((part.name().unwrap().into_owned(), data));
+    }
+    parts.push((
+        "xl/chartsheets/s.xml".to_owned(),
+        format!(r#"<chartsheet xmlns="{NS}"/>"#),
+    ));
+    let data = zip_parts(
+        &parts
+            .iter()
+            .map(|(p, d)| (p.as_str(), d.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    let decoded = decode(&data);
+    assert_eq!(decoded.sheet_names, ["S"]);
+    assert_eq!(decoded.sheets.len(), 1);
+    assert_eq!(decoded.sheets[0].cells.len(), 1);
+}

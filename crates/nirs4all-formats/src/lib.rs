@@ -11,6 +11,9 @@ mod walker;
 mod writers;
 mod xlsx_cells;
 
+#[cfg(feature = "fmt-parquet")]
+pub use readers::parquet_batches;
+
 pub use multimodal::{
     decode_multimodal_bytes, multimodal_reader_catalog, DecodedMultimodal, MULTIMODAL_OPERATION,
 };

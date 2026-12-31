@@ -524,6 +524,9 @@ fn records_from_structured(
     if let Some(records) = records_from_nir_shootout(mat, reader, source.clone())? {
         return Ok(records);
     }
+    if let Some(records) = records_from_eigenvector_cgl(mat, reader, source.clone())? {
+        return Ok(records);
+    }
     if let Some(records) = records_from_spectrochempy_dso(mat, reader, source.clone())? {
         return Ok(records);
     }
@@ -689,7 +692,8 @@ fn records_from_nir_shootout(
         let first_data = require_numeric_field(first, "data", &first_name)?;
         let second_data = require_numeric_field(second, "data", &second_name)?;
         let targets = require_numeric_field(mat.require(&target_name)?, "data", &target_name)?;
-        let axis = axis_from_dso(first, first_data.cols(), &first_name)?;
+        let first_axis = axis_from_dso(first, first_data.cols(), &first_name)?;
+        let second_axis = axis_from_dso(second, second_data.cols(), &second_name)?;
         let sample_count = first_data.rows();
         if second_data.rows() != sample_count
             || second_data.cols() != first_data.cols()
@@ -706,7 +710,7 @@ fn records_from_nir_shootout(
             signals.insert(
                 "instrument_1".to_string(),
                 spectral_array(
-                    axis.clone(),
+                    first_axis.clone(),
                     "nm",
                     AxisKind::Wavelength,
                     mat5_row(first_data, sample_index),
@@ -717,7 +721,7 @@ fn records_from_nir_shootout(
             signals.insert(
                 "instrument_2".to_string(),
                 spectral_array(
-                    axis.clone(),
+                    second_axis.clone(),
                     "nm",
                     AxisKind::Wavelength,
                     mat5_row(second_data, sample_index),
@@ -745,6 +749,128 @@ fn records_from_nir_shootout(
         }
     }
     Ok(Some(records))
+}
+
+fn records_from_eigenvector_cgl(
+    mat: &Mat5Document,
+    reader: &str,
+    source: SourceFile,
+) -> Result<Option<Vec<SpectralRecord>>> {
+    let names = ["Spectra", "PropVals", "Xcal", "Xtest", "Ycal", "Ytest"];
+    if !names.iter().all(|name| mat.values.contains_key(*name)) {
+        return Ok(None);
+    }
+
+    let invalid = |message: &str| Error::InvalidRecord(format!("Eigenvector CGL: {message}"));
+    let spectra = mat.require("Spectra")?;
+    let properties = mat.require("PropVals")?;
+    let x = require_numeric_field(spectra, "data", "Spectra")?;
+    let y = require_numeric_field(properties, "data", "PropVals")?;
+    let targets = [
+        "Casein_wt_pct",
+        "Glucose_wt_pct",
+        "Lactate_wt_pct",
+        "Moisture_wt_pct",
+    ];
+    if x.dims.len() != 2 || y.dims.len() != 2 || x.rows() != y.rows() || y.cols() != targets.len() {
+        return Err(invalid(
+            "spectra and properties have inconsistent dimensions",
+        ));
+    }
+    let axis = axis_from_dso(spectra, x.cols(), "Spectra")?;
+    let sample_numbers = axis_from_dso(properties, x.rows(), "PropVals")?;
+    let sample_rows: BTreeMap<_, _> = sample_numbers
+        .iter()
+        .enumerate()
+        .map(|(row, &number)| (number.to_bits(), row))
+        .collect();
+    if sample_rows.len() != x.rows()
+        || sample_numbers.iter().any(|&number| {
+            !number.is_finite() || number < 1.0 || number.fract() != 0.0 || number > u32::MAX as f64
+        })
+    {
+        return Err(invalid("PropVals has invalid or duplicate sample numbers"));
+    }
+
+    let mut splits = vec![None; x.rows()];
+    for (x_name, y_name, split) in [("Xcal", "Ycal", "calibration"), ("Xtest", "Ytest", "test")] {
+        let x_block = mat.require(x_name)?;
+        let y_block = mat.require(y_name)?;
+        let split_x = require_numeric_field(x_block, "data", x_name)?;
+        let split_y = require_numeric_field(y_block, "data", y_name)?;
+        if split_x.dims.len() != 2
+            || split_y.dims.len() != 2
+            || split_x.rows() != split_y.rows()
+            || split_y.cols() != targets.len()
+            || axis_from_dso(x_block, split_x.cols(), x_name)? != axis
+        {
+            return Err(invalid(
+                "split matrices have inconsistent dimensions or wavelength axes",
+            ));
+        }
+        for (split_row, number) in axis_from_dso(y_block, split_y.rows(), y_name)?
+            .into_iter()
+            .enumerate()
+        {
+            let &row = sample_rows
+                .get(&number.to_bits())
+                .ok_or_else(|| invalid("an original split refers to an unknown sample number"))?;
+            if splits[row].replace(split).is_some() {
+                return Err(invalid("a sample is repeated in the declared splits"));
+            }
+            if !same_mat5_row(x, row, split_x, split_row)
+                || !same_mat5_row(y, row, split_y, split_row)
+            {
+                return Err(invalid("split values disagree with the complete matrices"));
+            }
+        }
+    }
+
+    sample_numbers
+        .into_iter()
+        .zip(splits)
+        .enumerate()
+        .map(|(row, (number, split))| {
+            let split =
+                split.ok_or_else(|| invalid("a sample is absent from both declared splits"))?;
+            let signal = spectral_array(
+                axis.clone(),
+                "nm",
+                AxisKind::Wavelength,
+                mat5_row(x, row),
+                SignalType::Unknown,
+                "spectra",
+            )?;
+            record_from_parts(
+                "matlab-eigenvector-cgl",
+                reader,
+                source.clone(),
+                BTreeMap::from([("spectra".to_string(), signal)]),
+                SignalType::Unknown,
+                targets_from_mat5_row(y, row, &targets),
+                BTreeMap::from([
+                    ("container".to_string(), json!("matlab_v5_dso")),
+                    ("dataset".to_string(), json!("eigenvector_cgl")),
+                    ("sample_id".to_string(), json!(number as u32)),
+                    ("source_split".to_string(), json!(split)),
+                ]),
+            )
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
+}
+
+fn same_mat5_row(
+    left: &Mat5Numeric,
+    left_row: usize,
+    right: &Mat5Numeric,
+    right_row: usize,
+) -> bool {
+    (0..left.cols()).all(|column| {
+        let a = left.values[left_row + column * left.rows()];
+        let b = right.values[right_row + column * right.rows()];
+        a == b || (a.is_nan() && b.is_nan())
+    })
 }
 
 fn records_from_spectrochempy_dso(
