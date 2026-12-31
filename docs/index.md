@@ -87,6 +87,7 @@ formats/jasco-jws
 formats/jcamp-dx
 formats/matlab
 formats/unscrambler
+formats/raman-and-afm
 formats/metrohm-vision
 formats/msa-iso22029
 formats/mzml

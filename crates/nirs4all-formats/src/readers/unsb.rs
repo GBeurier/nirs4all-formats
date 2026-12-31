@@ -79,8 +79,10 @@ pub fn read_unsb_matrix(
         .get(offset..end)
         .ok_or_else(|| invalid("truncated matrix payload"))?;
     let values = raw
-        .chunks_exact(4)
-        .map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&value| f32::from_le_bytes(value))
         .collect();
     Ok(UnsbMatrix {
         dataset_id: dataset_id.to_owned(),
