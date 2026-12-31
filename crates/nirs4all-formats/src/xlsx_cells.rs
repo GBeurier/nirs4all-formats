@@ -251,6 +251,7 @@ fn sheet_paths(
 
 #[derive(Default)]
 struct OverlayCell {
+    style: Option<String>,
     reference: Option<String>,
     cell_type: Option<String>,
     formula: bool,
@@ -295,6 +296,7 @@ impl<R: BufRead> OverlayReader<R> {
                 Event::Start(start) if start.local_name().as_ref() == "c" => {
                     let record = OverlayCell {
                         reference: raw_attr(&start, "r")?,
+                        style: raw_attr(&start, "s")?,
                         cell_type: raw_attr(&start, "t")?,
                         ..OverlayCell::default()
                     };
@@ -485,6 +487,84 @@ pub fn decode_xlsx_cells(
     source_name: &str,
     limits: XlsxDecodeLimits,
 ) -> DecodeResult<DecodedWorkbook> {
+    process_workbook(bytes, source_name, limits, None)
+}
+
+type Visitor<'a> = dyn FnMut(&str, DecodedCell, Option<&str>) -> DecodeResult<()> + 'a;
+
+/// Visit sparse cells in sheet and row order. Only the current cell and workbook
+/// dictionaries are retained. The final argument is the explicit foreground RGB
+/// token of the cell's fill (typically ARGB), if present. Theme and conditional
+/// colours are not rendered. Discard partial results if decoding fails.
+pub fn visit_xlsx_cells(
+    bytes: &[u8],
+    limits: XlsxDecodeLimits,
+    mut visit: impl FnMut(&str, DecodedCell, Option<&str>) -> DecodeResult<()>,
+) -> DecodeResult<XlsxDecodeUsage> {
+    Ok(process_workbook(bytes, "", limits, Some(&mut visit))?.usage)
+}
+
+fn cell_fills(
+    archive: &mut Archive<'_>,
+    cache: &HashMap<String, String>,
+) -> DecodeResult<Vec<Option<String>>> {
+    if !cache.contains_key("xl/styles.xml") {
+        return Ok(Vec::new());
+    }
+    let mut xml = part_xml(archive, cache, "xl/styles.xml")?;
+    let mut fills = Vec::new();
+    let mut formats = Vec::new();
+    let mut in_fill = false;
+    let mut in_xfs = false;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match xml.read_event_into(&mut buf).map_err(decode_error)? {
+            Event::Start(s) => match s.local_name().as_ref() {
+                "cellXfs" => in_xfs = true,
+                "xf" if in_xfs => {
+                    let index = raw_attr(&s, "fillId")?
+                        .map(|v| v.parse::<usize>().map_err(decode_error))
+                        .transpose()?
+                        .unwrap_or(0);
+                    formats.push(index);
+                }
+                "fill" => {
+                    in_fill = true;
+                    fills.push(None);
+                }
+                "fgColor" if in_fill => {
+                    if let Some(last) = fills.last_mut() {
+                        *last = raw_attr(&s, "rgb")?;
+                    }
+                }
+                _ => {}
+            },
+            Event::End(e) => match e.local_name().as_ref() {
+                "cellXfs" => in_xfs = false,
+                "fill" => in_fill = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    formats
+        .into_iter()
+        .map(|idx| match fills.get(idx) {
+            Some(fill) => Ok(fill.clone()),
+            None if idx == 0 => Ok(None),
+            None => Err(decode_error("invalid XLSX fill reference")),
+        })
+        .collect()
+}
+
+fn process_workbook(
+    bytes: &[u8],
+    source_name: &str,
+    limits: XlsxDecodeLimits,
+    mut visitor: Option<&mut Visitor<'_>>,
+) -> DecodeResult<DecodedWorkbook> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(decode_error)?;
     let mut usage = XlsxDecodeUsage {
         archive_decoded_bytes: preflight(&mut archive, limits)?,
@@ -514,6 +594,11 @@ pub fn decode_xlsx_cells(
             .any(|tab| tab.name == *name && tab.typ == calamine::SheetType::ChartSheet)
     });
     sheet_names = paths.iter().map(|(name, _)| name.clone()).collect();
+    let styles = if visitor.is_some() {
+        cell_fills(&mut archive, &cache)?
+    } else {
+        Vec::new()
+    };
     let epoch_1904 = workbook.has_1904_epoch();
     let mut sheets = Vec::new();
     for (name, path) in paths {
@@ -523,6 +608,7 @@ pub fn decode_xlsx_cells(
         let mut overlay = OverlayReader::new(part_xml(&mut archive, &cache, &path)?)?;
         let mut cells = Vec::new();
         let mut positions = HashSet::new();
+        let mut previous = None;
         let mut extent: Option<XlsxUsedExtent> = None;
         loop {
             let record = overlay.next_record()?;
@@ -544,7 +630,14 @@ pub fn decode_xlsx_cells(
                     )));
                 }
             }
-            if !positions.insert(position) {
+            if visitor.is_some() {
+                if previous.is_some_and(|p| p >= position) {
+                    return Err(decode_error(
+                        "streaming XLSX requires ordered, unique cell positions",
+                    ));
+                }
+                previous = Some(position);
+            } else if !positions.insert(position) {
                 return Err(decode_error(format!(
                     "worksheet '{name}' duplicate cell coordinate {position:?}"
                 )));
@@ -567,7 +660,7 @@ pub fn decode_xlsx_cells(
                     None => XlsxUsedExtent { height, width },
                 });
             }
-            cells.push(DecodedCell {
+            let decoded = DecodedCell {
                 position,
                 value,
                 origin: if record.formula {
@@ -577,7 +670,21 @@ pub fn decode_xlsx_cells(
                 },
                 reference: record.reference,
                 cell_type: record.cell_type,
-            });
+            };
+            if let Some(callback) = visitor.as_mut() {
+                let style = record
+                    .style
+                    .as_deref()
+                    .unwrap_or("0")
+                    .parse::<usize>()
+                    .map_err(decode_error)?;
+                if style > 0 && style >= styles.len() {
+                    return Err(decode_error("invalid XLSX style reference"));
+                }
+                callback(&name, decoded, styles.get(style).and_then(Option::as_deref))?;
+            } else {
+                cells.push(decoded);
+            }
         }
         sheets.push(DecodedSheet {
             name,

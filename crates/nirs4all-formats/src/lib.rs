@@ -13,6 +13,7 @@ mod xlsx_cells;
 
 #[cfg(feature = "fmt-parquet")]
 pub use readers::parquet_batches;
+pub use readers::{read_unsb_matrix, UnsbMatrix};
 
 pub use multimodal::{
     decode_multimodal_bytes, multimodal_reader_catalog, DecodedMultimodal, MULTIMODAL_OPERATION,
@@ -52,4 +53,4 @@ pub use writers::{
     PlannedSignal, SignalCandidate, SoftwareProfile, TargetRequirements, WriteError, WriteLoss,
     WriteOptions, WriteOutput, WriterCatalogEntry, WriterMaturity, WrittenFile, CONVERSIONS_KEY,
 };
-pub use xlsx_cells::decode_xlsx_cells;
+pub use xlsx_cells::{decode_xlsx_cells, visit_xlsx_cells};

@@ -57,3 +57,16 @@ truncation, invalid counts/selections, compressed MAT and both MAT byte orders.
 Other binary revisions, design/model files, multiple datasets, overlapping leaf
 signal groups and ambiguous MATLAB matrices return explicit errors. Unknown
 vendor descriptor semantics and wavelength/time calibration remain unmapped.
+
+## UNSB matrix operation
+
+Rust callers can select one matrix with `read_unsb_matrix(bytes, dataset_id,
+max_decoded_bytes)`. The reader uses the project's XML declaration, checks
+the matrix ID and member path, and decodes little-endian float32 values at
+the declared offset. It returns row codes and column headers. The byte
+budget covers both expanded members. Missing or duplicate members, other
+data types and truncated payloads are refused. Roles and partitions remain
+the caller's responsibility. The API does not execute models in the project.
+
+Synthetic ZIP tests exercise the matrix contract. Local verification used
+two Enoki assay projects and their companion workbook.

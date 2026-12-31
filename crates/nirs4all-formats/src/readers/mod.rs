@@ -26,7 +26,9 @@ mod labelled_matrix;
 mod mat5;
 #[cfg(feature = "mat-arrays")]
 mod matlab_arrays;
+mod unsb;
 mod util;
+pub use unsb::{read_unsb_matrix, UnsbMatrix};
 
 register_readers! {
     rod => RodReader,
@@ -36,6 +38,8 @@ register_readers! {
     perkin_elmer => PerkinElmerReader,
     buchi_nircal => BuchiNircalReader,
     unscrambler => UnscramblerReader,
+    winspec => WinSpecReader,
+    anasys_axz => AnasysAxzReader,
     foss_nsas_da => FossNsasDaReader,
     foss_winisi => FossWinisiReader,
     viavi_micronir => ViaviMicroNirReader,

@@ -737,3 +737,36 @@ fn chart_tabs_do_not_hide_data_worksheets() {
     assert_eq!(decoded.sheets.len(), 1);
     assert_eq!(decoded.sheets[0].cells.len(), 1);
 }
+
+#[test]
+fn streamed_cells_preserve_rgb_and_numeric_lexemes() {
+    let styles = format!(
+        r#"<styleSheet xmlns="{NS}"><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill></fills><cellXfs count="2"><xf fillId="0" numFmtId="0"/><xf fillId="1" numFmtId="0"/></cellXfs></styleSheet>"#
+    );
+    let bytes = book(
+        r#"<row r="1"><c r="A1" s="1"><v>12</v></c><c r="C1"><v>3.500</v></c></row>"#,
+        &[("xl/styles.xml", &styles)],
+    );
+    let expected = decode(&bytes);
+    let mut got = Vec::new();
+    let usage = nirs4all_formats::visit_xlsx_cells(
+        &bytes,
+        XlsxDecodeLimits::unlimited(),
+        |sheet, cell, rgb| {
+            assert_eq!(sheet, expected.sheet_names[0]);
+            assert_eq!(
+                rgb,
+                if got.is_empty() {
+                    Some("FFFF0000")
+                } else {
+                    None
+                }
+            );
+            got.push(cell);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(got, expected.sheets[0].cells);
+    assert_eq!(usage, expected.usage);
+}

@@ -6,6 +6,12 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-31
+
+- Decode WinSpec SPE 2.2 LF-785 single-row counts and Anasys AXZ Tap IR amplitude spectra in the Rust registry.
+- Read a named float32 matrix from Unscrambler UNSB projects and stream XLSX cells with explicit foreground fill colours.
+- Read Parquet batches by key and preserve instrument axes from MATLAB and Excel worksheets.
+
 - Open HDF5 and MATLAB 7.3 containers with a validated user block. Resolve object references relative to the superblock.
 - Allow explicit layout expectations on ENVI scenes. Reviewed profiles can opt into the BIL file type alias, a missing little-endian declaration on unsigned BIL data, or raw zero counts on unsigned BSQ data. Preserve original header hashes.
 - Add `read_pinned_mat5` for one complete MATLAB matrix with an incomplete zlib trailer. The caller must supply the independently verified SHA-256 of the entire expanded element. Ordinary reads stay strict.

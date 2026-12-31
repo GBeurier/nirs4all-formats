@@ -1,13 +1,13 @@
 {
  "summary": {
-  "families": 63,
+  "families": 66,
   "supported": 27,
-  "targeted": 16,
+  "targeted": 19,
   "partial": 3,
   "adjacent": 10,
   "sourcing": 6,
   "outscope": 1,
-  "validated_variants": 158,
+  "validated_variants": 161,
   "partial_variants": 19
  },
  "formats": [
@@ -397,6 +397,17 @@
    "status": "targeted"
   },
   {
+   "name": "Anasys AXZ",
+   "vendor": "Anasys Instruments",
+   "ext": ".axz",
+   "variants": 1,
+   "ok": 1,
+   "partial": 0,
+   "planned": 0,
+   "blocked": 0,
+   "status": "targeted"
+  },
+  {
    "name": "Avantes AvaSoft 8 binary",
    "vendor": "Avantes",
    "ext": ".Raw8, .IRR8, .RWD8, .ABS8, .TRM8, .RFL8, .RIR8, .RMN8, .RMD8",
@@ -482,6 +493,28 @@
    "partial": 0,
    "planned": 0,
    "blocked": 1,
+   "status": "targeted"
+  },
+  {
+   "name": "Unscrambler project matrix",
+   "vendor": "CAMO / The Unscrambler",
+   "ext": ".unsb",
+   "variants": 1,
+   "ok": 1,
+   "partial": 0,
+   "planned": 0,
+   "blocked": 0,
+   "status": "targeted"
+  },
+  {
+   "name": "WinSpec SPE",
+   "vendor": "Princeton Instruments",
+   "ext": ".spe",
+   "variants": 1,
+   "ok": 1,
+   "partial": 0,
+   "planned": 0,
+   "blocked": 0,
    "status": "targeted"
   },
   {
