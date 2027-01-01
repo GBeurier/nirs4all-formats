@@ -41,13 +41,16 @@ Extra non-empty fields are refused. Trailing delimiters in data rows are ignored
 
 - **Signals** — one `SpectralRecord` per sample row, each with a single
   `absorbance` signal (type `Absorbance`).
-- **Axis** — values from the `Wavelengths:` block or numeric headers; unit `nm`,
-  kind `Wavelength`.
+- **Axis** — values from the `Wavelengths:` block or numeric headers. The
+  default is wavelength in nm. A named corner such as `Wavenumber (cm-1)`
+  sets the unit and kind using the [delimited table rules](row-spectral-table.md).
+  The reader refuses unsupported units on named wavelength and wavenumber axes.
 - **Targets** — non-spectral numeric columns (e.g. `protein`, `moisture`, `fat`,
   `Moisture`/`Protein`/`Year`) become `targets`.
-- **Metadata** — identifier columns map to `metadata.sample_id`; the first column
-  is treated as the sample id when its header is empty; preamble key/value pairs
-  are preserved under `metadata.vendor`; a `row_index` is recorded.
+- **Metadata** — identifier columns map to `metadata.sample_id`. The first
+  column also identifies samples when its header is empty or names the spectral
+  axis. Preamble key/value pairs are preserved under `metadata.vendor` and each
+  record has a `row_index`.
 - **Provenance** — source file + SHA-256, reader name and version.
 - **Gaps** — empty, non-numeric and absent trailing spectral cells become
   `NaN` in place with the `missing_spectral_values` quality flag. If a row
