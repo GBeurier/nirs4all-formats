@@ -498,13 +498,18 @@ class SpectralRecordSet:
         (the 1-sample-per-record case); mixed N-D geometries raise.
         """
 
+        requirement = (
+            "to_spectrodataset requires the nirs4all 1.11 API. "
+            "Install nirs4all-formats[nirs4all] to enable it."
+        )
         try:
+            sdk = import_module("nirs4all")
+            version = getattr(sdk, "__version__", "unknown")
+            if not str(version).startswith("1.11."):
+                raise ImportError(f"{requirement} Detected nirs4all {version}.")
             spectro_dataset_class = import_module("nirs4all.data").SpectroDataset
         except (ModuleNotFoundError, AttributeError) as error:
-            raise ImportError(
-                "to_spectrodataset requires the nirs4all 1.11 API. "
-                "Install nirs4all-formats[nirs4all] to enable it."
-            ) from error
+            raise ImportError(requirement) from error
 
         chosen = list(signals) if signals is not None else self.signal_names()
         if not chosen:

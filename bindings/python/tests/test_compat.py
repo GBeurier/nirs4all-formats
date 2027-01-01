@@ -1,6 +1,8 @@
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -101,8 +103,17 @@ def test_missing_signal_is_nan_filled() -> None:
     assert np.isnan(x[1]).all()  # second record lacks "absorbance"
 
 
+def test_spectrodataset_refuses_an_incompatible_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdk = ModuleType("nirs4all")
+    monkeypatch.setattr(sdk, "__version__", "0.9.1", raising=False)
+    monkeypatch.setitem(sys.modules, "nirs4all", sdk)
+    rs = open_recordset(sample("samples/csv_tsv/synthetic_nirs.csv"))
+    with pytest.raises(ImportError, match=r"nirs4all 1\.11 API.*Detected nirs4all 0\.9\.1"):
+        rs.to_spectrodataset()
+
+
 def test_nirs4all_spectrodataset_keeps_values_and_positions() -> None:
-    pytest.importorskip("nirs4all")
+    pytest.importorskip("nirs4all", minversion="1.11.0")
     rs = open_recordset(sample("samples/csv_tsv/synthetic_nirs.csv"))
     x, axis = rs.to_numpy()
 
@@ -114,7 +125,7 @@ def test_nirs4all_spectrodataset_keeps_values_and_positions() -> None:
 
 
 def test_nirs4all_spectrodataset_names_the_points_of_an_unknown_unit() -> None:
-    pytest.importorskip("nirs4all")
+    pytest.importorskip("nirs4all", minversion="1.11.0")
     rs = open_recordset(sample("samples/envi_sli/aster_granite.spectrum.txt"))
 
     dataset = rs.to_spectrodataset()
