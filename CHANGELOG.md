@@ -4,8 +4,13 @@ All notable changes to **nirs4all-formats** are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 versions packages, the C ABI and the record schema according to [VERSIONING](docs/VERSIONING.md).
 
-## Unreleased
+## [0.8.0] - 2027-01-01
 
+- Report MATLAB numbers by declared class. `read_arrays` now gives logical arrays as booleans, and doubles packed in an integer storage type as floating-point numbers. Keep leading spaces in selected structure fields, and retain MATLAB cell order through coordinate accessors.
+- Resolve the workbook styles relationship. Report direct solid fill evidence separately from absent, patterned and unresolved colours. The RGB visitor now reports solid fills only.
+- Recognize HDF5 user blocks beyond the initial probe and validate the base address before NetCDF decoding.
+- Put explicit raster readers behind `fmt-raster`, enabled in `formats-all`. Expose the HDF5 and Parquet public return types.
+- Add the Python extra `nirs4all-formats[nirs4all]` for `to_spectrodataset()`. Without the nirs4all 1.11 API, the method raises an `ImportError` that names this extra.
 - Add Rust readers for SGSpecDB libraries, BIFF worksheets, grayscale BMP/JPEG images and Cubert TIFF cubes with native wavelengths.
 - Expose selected MATLAB structure fields, nested cells and supported MCOS string and FileWrapper layouts. Read the named OHPL RDX2 matrix workspaces without a language runtime.
 - Decode equal-length univariate classification files in the TimeSeries archive format. Preserve class order and explicit missing markers.

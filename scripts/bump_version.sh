@@ -224,6 +224,12 @@ update_with_sed() {
 
 # --- Cargo SemVer targets (the SoT spelling verbatim) ----------------------
 
+update_with_sed \
+    "CITATION.cff" \
+    "${CARGO_VERSION}" \
+    "^version:[[:space:]]*\"([0-9A-Za-z.-]+)\"" \
+    "s/^(version:[[:space:]]*\")[0-9A-Za-z.-]+(\")/\1${CARGO_VERSION}\2/"
+
 # Python PyO3 crate (bindings/python/Cargo.toml: line  version = "X.Y.Z[-pre]")
 update_with_sed \
     "bindings/python/Cargo.toml" \

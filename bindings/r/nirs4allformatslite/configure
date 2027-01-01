@@ -138,15 +138,15 @@ mv "$VENDORED/nirs4all-formats/Cargo.toml.tmp" "$VENDORED/nirs4all-formats/Cargo
 #     `fmt-hdf5`/`fmt-matlab` feature mappings, so those readers COMPILE for real.
 #     The Parquet stub stays active and returns a diagnostic that names the
 #     complete package. The OpenSpecy feature is disabled.
-PARQUET_OPTIONAL_DEPS="parquet zstd arrow-array arrow-schema bytes"
+OMITTED_OPTIONAL_DEPS="parquet zstd arrow-array arrow-schema bytes image"
 if command -v python3 >/dev/null 2>&1; then
-    echo "nirs4allformats.lite configure: trimming the Parquet reader + test-only dev-dependencies from the vendored facade manifest (keeping HDF5/netCDF + MATLAB)"
+    echo "nirs4allformats.lite configure: trimming the Parquet and raster readers + test-only dev-dependencies from the vendored facade manifest (keeping HDF5/netCDF + MATLAB)"
     for m in "$VENDORED"/*/Cargo.toml; do
-        python3 - "$m" "$PARQUET_OPTIONAL_DEPS" <<'PY'
+        python3 - "$m" "$OMITTED_OPTIONAL_DEPS" <<'PY'
 import re, sys
 
 p = sys.argv[1]
-parquet_deps = set(sys.argv[2].split())
+omitted_deps = set(sys.argv[2].split())
 lines = open(p, encoding="utf-8").read().splitlines()
 
 # Walk the manifest table-by-table:
@@ -193,7 +193,7 @@ for ln in lines:
         continue
     if section == "dependencies":
         name = dep_name(ln)
-        if name in parquet_deps:
+        if name in omitted_deps:
             dropped_par.append(ln.strip())
             continue
     out.append(ln)
@@ -221,8 +221,8 @@ def rewrite_features(orig):
             table.append("default = []")
         elif k == "formats-all":
             table.append('formats-all = ["fmt-hdf5", "fmt-matlab"]')
-        elif k == "fmt-parquet":
-            table.append("fmt-parquet = []")
+        elif k in {"fmt-parquet", "fmt-raster"}:
+            table.append(f"{k} = []")
         else:
             table.append(ln.strip())
     # Defensive: ensure the names exist even if the source ever drops one.
@@ -240,7 +240,7 @@ if feature_lines:
     out += rewrite_features(feature_lines)
 
 open(p, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
-print(f"  {p}: dropped {len(dropped_par)} Parquet optional dep line(s), {dev_dropped} [dev-dependencies] table(s)")
+print(f"  {p}: dropped {len(dropped_par)} optional dep line(s), {dev_dropped} [dev-dependencies] table(s)")
 PY
     done
 else

@@ -1,6 +1,6 @@
 # Public operations
 
-Package 0.6.x uses spectral record schema 0.2.0 and C ABI 0.3.0. Select a reader by probing the supplied content and logical name. Readers compiled into a build depend on its features. A read returns one or more records with native axes, units, quality and source identities. Persisting and materializing these records are separate operations.
+Package 0.8.x uses spectral record schema 0.2.0 and C ABI 0.3.0. Select a reader by probing the supplied content and logical name. Readers compiled into a build depend on its features. A read returns one or more records with native axes, units, quality and source identities. Persisting and materializing these records are separate operations.
 
 | Host | Discovery and reading | Cubes | Exports and other operations |
 | --- | --- | --- | --- |
@@ -34,4 +34,6 @@ separate from registry discovery and from the binding surface.
 | HDF5 and Parquet | `open_hdf5_bytes`, `parquet_batches` | Use the exported `Hdf5File`, `ParquetBytes` and `ParquetRecordBatchReader` types with the corresponding feature enabled. |
 | Raster | `read_cubert_tiff`, `read_gray8_raster` | Enable `fmt-raster` for these specific profiles. |
 | R workspace | `read_ohpl_workspace` | Decode the OHPL block layout within the supplied limit. |
+| SGSpecDB library | `read_sgspecdb` | Supply the paired SGDR and SGDD streams. The axis unit is not declared by the source. |
+| TimeSeries `.ts` | `read_timeseries` | Read untimestamped, univariate, equal-length classification files. Values keep their decimal tokens. |
 | [Unscrambler](formats/unscrambler.md) | `read_unsb_matrix` | Read the raw matrix without inferring a missing-value code. |
