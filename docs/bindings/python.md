@@ -17,6 +17,9 @@ Records exactly as the Rust core emits them, as plain dicts:
 - `export_targets()`, `write_records(records, target, **options)` and
   `convert_path(path, target, out_dir, **options)`: [exports](../EXPORTS.md).
 
+`convert_path` writes into an existing directory and returns `format`, `files`
+and `losses`. The in-memory `write_records` call also reports `conversions`.
+
 ## Lossless object model
 
 `open_recordset(path)` returns a `SpectralRecordSet`, a
@@ -50,9 +53,12 @@ and every other dimension into samples. Without `signal` they load
 `default_signal()`, see [default signal](../DATA_MODEL.md#default-signal):
 
 - `to_numpy(signal=None, feature_dim="x")`: `(X[n_samples, n_features], axis)`;
-- `to_pandas(signal=None)`: wide DataFrame — metadata + reserved
-  `nirs4all_formats.*` provenance columns + `x_<axis>` columns. A second point
-  at the same coordinate, from another detector, is `x_<axis>#1`;
+- `to_pandas(signal=None)`: wide DataFrame with scalar metadata, reserved
+  `nirs4all_formats.*` provenance columns, targets and `x_<axis>` columns.
+  Metadata columns appear in first-seen order and absent values are missing.
+  Colliding names use a `metadata.` or `target.` prefix, with `#1`, `#2`,
+  and so on if needed. A second point at the same coordinate, from another
+  detector, is `x_<axis>#1`;
 - `to_polars(signal=None)`: same wide table as `to_pandas`, as a polars
   DataFrame (the backend nirs4all's `SpectroDataset.metadata()` uses);
 - `to_pandas_long()`: loss-minimising long frame, one row per
@@ -77,6 +83,10 @@ record missing a selected signal contributes a NaN-filled row.
   point to a prebuilt binary, and in a source checkout it falls back to
   `cargo run -p nirs4all-formats-cli`;
 - bytes and bytes-plus-companions reads require the native extension.
+
+`walk_path()` decodes recognized files on both paths. A parsed entry's `records`
+field holds the list of records with the native extension and the record count
+with the CLI fallback.
 
 ## Examples
 

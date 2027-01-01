@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use nirs4all_formats_core::{AxisKind, Confidence, FormatProbe, Result, SignalType};
+use nirs4all_formats_core::{
+    AxisKind, Confidence, Error, FormatProbe, Result, SignalType, SpectralRecord,
+};
 use serde_json::{json, Value};
 
 use crate::readers::util::{
-    detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
-    split_delimited, text_lossy_from_bytes, SingleSignalSpec,
+    data_fields, detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
+    split_fields, text_lossy_from_bytes, SingleSignalSpec,
 };
 use crate::Reader;
 
@@ -24,26 +26,20 @@ impl Reader for CsvLikeReader {
         }
         let text = String::from_utf8_lossy(head);
         let first = text.lines().find(|line| !line.trim().is_empty())?;
-        let detected_delimiter = detect_delimiter(first);
-        let delimiters: &[char] = match ext.as_str() {
-            "csv" => &[',', ';', '\t'],
-            "tsv" => &['\t'],
-            _ => std::slice::from_ref(&detected_delimiter),
-        };
-        let minimum_delimiters = if matches!(ext.as_str(), "csv" | "tsv") {
-            1
-        } else {
-            2
-        };
-        let direct_header = first.matches(detected_delimiter).count() >= 2;
-        let fallback_delimited = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .any(|line| {
-                delimiters
-                    .iter()
-                    .any(|delimiter| line.matches(*delimiter).count() >= minimum_delimiters)
-            });
+        let delimiter = detect_delimiter(first).ok().flatten();
+        let headers = split_fields(first, delimiter).unwrap_or_default();
+        // A multi-signal axis-first table can be just as wide as a matrix.
+        // Only a numeric header gives this reader precedence over that reader.
+        let direct_header = delimiter.is_some()
+            && headers.len() >= 3
+            && headers.iter().any(|field| parse_number(field).is_some());
+        let fallback_delimited = text.lines().any(|line| match ext.as_str() {
+            "csv" => line.contains([',', ';', '\t']),
+            "tsv" => line.contains('\t'),
+            _ => [',', ';', '\t']
+                .iter()
+                .any(|&d| line.matches(d).nth(1).is_some()),
+        });
         if direct_header || fallback_delimited {
             let confidence = if direct_header {
                 Confidence::Likely
@@ -72,56 +68,50 @@ impl Reader for CsvLikeReader {
         bytes: &[u8],
     ) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
         let (text, source) = text_lossy_from_bytes(path, bytes);
-        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        let mut lines = text.lines().skip_while(|line| line.trim().is_empty());
         let header_line = lines.next().ok_or_else(|| {
             nirs4all_formats_core::Error::InvalidRecord("empty delimited file".to_string())
         })?;
-        let delimiter = detect_delimiter(header_line);
-        let headers = split_delimited(header_line, delimiter);
-        let spectral_indices: Vec<usize> = headers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, header)| parse_number(header).map(|_| index))
-            .collect();
+        let delimiter = detect_delimiter(header_line)?
+            .ok_or_else(|| Error::InvalidRecord("no numeric spectral headers found".to_string()))?;
+        let headers = split_fields(header_line, Some(delimiter))?;
+        let mut spectral_indices = Vec::new();
+        let mut axis = Vec::new();
+        let mut other_columns = Vec::new();
+        for (index, header) in headers.iter().enumerate() {
+            if let Some(value) = parse_number(header) {
+                spectral_indices.push(index);
+                axis.push(value);
+            } else {
+                other_columns.push((index, header, is_sample_id_header(header)));
+            }
+        }
         if spectral_indices.is_empty() {
             return Err(nirs4all_formats_core::Error::InvalidRecord(
                 "no numeric spectral headers found".to_string(),
             ));
         }
-        let axis: Vec<f64> = spectral_indices
-            .iter()
-            .filter_map(|index| parse_number(&headers[*index]))
-            .collect();
 
         let mut records = Vec::new();
-        let mut skipped_rows = Vec::new();
-        for (row_index, line) in lines.enumerate() {
-            let cells = split_delimited(line, delimiter);
+        let mut skipped_rows = SkippedRows::default();
+        for (row_index, line) in lines
+            .filter(|line| !line.trim().is_empty() || line.contains(delimiter))
+            .enumerate()
+        {
+            let cells = data_fields(line, Some(delimiter), headers.len(), row_index)?;
             // Missing or non-numeric spectral cells are gaps (NaN), so every
             // spectrum keeps its row and stays aligned with sibling tables.
-            let values: Vec<f64> = spectral_indices
-                .iter()
-                .map(|index| {
-                    cells
-                        .get(*index)
-                        .and_then(|cell| parse_number(cell))
-                        .unwrap_or(f64::NAN)
-                })
-                .collect();
+            let values = spectral_values(&cells, spectral_indices.iter().copied());
             if values.iter().all(|value| value.is_nan()) {
-                skipped_rows.push(row_index);
+                skipped_rows.add(row_index);
                 continue;
             }
-            let has_gaps = values.iter().any(|value| value.is_nan());
 
             let mut targets = BTreeMap::<String, Value>::new();
             let mut metadata = BTreeMap::<String, Value>::new();
-            for (index, header) in headers.iter().enumerate() {
-                if spectral_indices.contains(&index) {
-                    continue;
-                }
+            for &(index, header, sample_id) in &other_columns {
                 let cell = cells.get(index).cloned().unwrap_or_default();
-                if is_sample_id_header(header) {
+                if sample_id {
                     metadata.insert("sample_id".to_string(), json!(cell));
                 } else if let Some(number) = parse_number(&cell) {
                     targets.insert(header.to_string(), json!(number));
@@ -149,23 +139,64 @@ impl Reader for CsvLikeReader {
                 metadata,
                 Vec::new(),
             )?;
-            if has_gaps {
-                record
-                    .quality_flags
-                    .push("missing_spectral_values".to_string());
-            }
+            flag_gaps(&mut record);
             records.push(record);
         }
-        if let Some(first) = skipped_rows.first() {
+        if records.is_empty() {
+            return Err(Error::InvalidRecord(
+                "delimited table contains no numeric spectral values".to_string(),
+            ));
+        }
+        skipped_rows.warn(&mut records);
+        Ok(records)
+    }
+}
+
+pub(super) fn spectral_values(cells: &[String], indices: impl Iterator<Item = usize>) -> Vec<f64> {
+    indices
+        .map(|index| {
+            cells
+                .get(index)
+                .and_then(|cell| parse_number(cell))
+                .unwrap_or(f64::NAN)
+        })
+        .collect()
+}
+
+pub(super) fn flag_gaps(record: &mut SpectralRecord) {
+    if record
+        .signals
+        .values()
+        .any(|signal| signal.values.iter().any(|v| v.is_nan()))
+    {
+        record
+            .quality_flags
+            .push("missing_spectral_values".to_string());
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SkippedRows {
+    count: usize,
+    first: Option<usize>,
+}
+
+impl SkippedRows {
+    pub(super) fn add(&mut self, index: usize) {
+        self.first.get_or_insert(index);
+        self.count += 1;
+    }
+
+    pub(super) fn warn(&self, records: &mut [SpectralRecord]) {
+        if let Some(first) = self.first {
             let warning = format!(
                 "skipped {} delimited row(s) without numeric spectral values (first at data row {first})",
-                skipped_rows.len()
+                self.count
             );
-            for record in &mut records {
+            for record in records {
                 record.provenance.warnings.push(warning.clone());
             }
         }
-        Ok(records)
     }
 }
 

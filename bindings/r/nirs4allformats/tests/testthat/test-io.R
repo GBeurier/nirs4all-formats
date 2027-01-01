@@ -5,6 +5,29 @@ test_that("records are loaded through the Rust backend", {
   expect_equal(records[[1]]$provenance$format, "delimited-text")
 })
 
+test_that("records preserve a timestamp beyond the exact double range", {
+  path <- tempfile(fileext = ".tvf")
+  on.exit(unlink(path), add = TRUE)
+  writeLines(c(
+    '<XmlMain Type="TriVista-File"><Documents><Document>',
+    '<xDim Length="2"><Calibration ValueArray="2|900|910" Unit="nm"/></xDim>',
+    '<Data><Frame TimeStamp="9007199254740993">1;2</Frame></Data>',
+    '</Document></Documents></XmlMain>'
+  ), path)
+  records <- nirs4allformats_open_records(path)
+  expect_identical(records[[1]]$metadata$time_filetime_100ns, "9007199254740993")
+  expect_equal(unlist(records[[1]]$signals[[1]]$values), c(1, 2))
+  if (nirs4allformats_native_available()) {
+    bytes <- read_bytes(path)
+    from_bytes <- nirs4allformats_open_bytes(basename(path), bytes)
+    from_sidecars <- nirs4allformats_open_with_sidecars(basename(path), bytes, list())
+    from_walk <- nirs4allformats_walk_path(path)[[1]]$records
+    for (decoded in list(from_bytes, from_sidecars, from_walk)) {
+      expect_identical(decoded[[1]]$metadata$time_filetime_100ns, "9007199254740993")
+    }
+  }
+})
+
 test_that("dataset converts to matrix and data.frame", {
   dataset <- nirs4allformats_open_dataset(sample_path("samples/csv_tsv/synthetic_nirs.csv"))
 

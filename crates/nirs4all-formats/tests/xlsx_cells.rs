@@ -3,9 +3,10 @@
 use std::io::{Cursor, Read, Write};
 
 use nirs4all_formats::{
-    decode_xlsx_cells, visit_xlsx_cells_with_fill, DecodedCell, DecodedWorkbook, XlsxCellOrigin,
-    XlsxCellValue, XlsxDateKind, XlsxDecodeError, XlsxDecodeLimits, XlsxDecodeUsage, XlsxFill,
-    XlsxUsedExtent, XLSX_CELLS_OPERATION, XLSX_CELLS_VERSION,
+    decode_xlsx_cells, open_bytes, visit_xlsx_cells_with_fill, AxisKind, DecodedCell,
+    DecodedWorkbook, SignalType, XlsxCellOrigin, XlsxCellValue, XlsxDateKind, XlsxDecodeError,
+    XlsxDecodeLimits, XlsxDecodeUsage, XlsxFill, XlsxUsedExtent, XLSX_CELLS_OPERATION,
+    XLSX_CELLS_VERSION,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -203,6 +204,49 @@ fn book(rows: &str, extra: &[(&str, &str)]) -> Vec<u8> {
 
 fn decode(bytes: &[u8]) -> DecodedWorkbook {
     decode_xlsx_cells(bytes, "synthetic.xlsx", XlsxDecodeLimits::unlimited()).unwrap()
+}
+
+#[test]
+fn spectral_workbook_uses_separate_axis_and_signal_units() {
+    for (descriptor, axis_unit, signal_name, signal_type, signal_unit) in [
+        (
+            "axis: wavelength (µm) / data: Absolute irradiance (W/m²)",
+            "um",
+            "irradiance",
+            SignalType::Irradiance,
+            "W/m²",
+        ),
+        (
+            "axis: wavelength (nm) / data: Absolute reflectance (%)",
+            "nm",
+            "reflectance",
+            SignalType::Reflectance,
+            "%",
+        ),
+        (
+            "axis: wavelength (nm) / data: Counts (count/µm)",
+            "nm",
+            "raw",
+            SignalType::RawCounts,
+            "count/µm",
+        ),
+    ] {
+        let rows = format!(
+            "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>{descriptor}</t></is></c>\
+             <c r=\"B1\"><v>1.25</v></c><c r=\"C1\"><v>1.5</v></c></row>\
+             <row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>s1</t></is></c>\
+             <c r=\"B2\"><v>2</v></c><c r=\"C2\"><v>3</v></c></row>"
+        );
+        let records = open_bytes("spectra.xlsx", &book(&rows, &[])).unwrap();
+        assert_eq!(records.len(), 1);
+        let signal = &records[0].signals[signal_name];
+        assert_eq!(signal.axis.kind, AxisKind::Wavelength);
+        assert_eq!(signal.axis.unit, axis_unit);
+        assert_eq!(signal.axis.values, [1.25, 1.5]);
+        assert_eq!(signal.signal_type, signal_type);
+        assert_eq!(signal.unit.as_deref(), Some(signal_unit));
+        assert_eq!(signal.values, [2.0, 3.0]);
+    }
 }
 
 #[test]

@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use nirs4all_formats_core::{
-    AxisKind, Confidence, FormatProbe, Result, SignalType, SpectralArray, SpectralAxis,
+    AxisKind, Confidence, Error, FormatProbe, Result, SignalType, SpectralArray, SpectralAxis,
 };
 
+use crate::readers::csv_like::flag_gaps;
 use crate::readers::util::{
-    metadata_from_pairs, parse_number, read_bytes, record_from_signals, safe_signal_name,
-    signal_type_from_label, single_signal_record, split_delimited, text_lossy_from_bytes,
-    SingleSignalSpec,
+    data_fields, metadata_from_pairs, parse_number, read_bytes, record_from_signals,
+    safe_signal_name, signal_type_from_label, single_signal_record, split_fields,
+    text_lossy_from_bytes, SingleSignalSpec,
 };
 use crate::Reader;
 
@@ -25,9 +26,7 @@ impl Reader for AvantesAsciiReader {
             return None;
         }
         let text = String::from_utf8_lossy(head);
-        if text.lines().any(|line| {
-            line.trim_start().to_ascii_lowercase().starts_with("wave") && line.contains(';')
-        }) {
+        if text.lines().any(|line| is_wave_header(line, path)) {
             Some(FormatProbe::new(
                 "avantes-ascii",
                 self.name(),
@@ -63,30 +62,43 @@ impl Reader for AvantesAsciiReader {
         bytes: &[u8],
     ) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
         let (text, source) = text_lossy_from_bytes(path, bytes);
-        if let Some(record) = read_wave_table(self.name(), source.clone(), &text)? {
+        if let Some(record) = read_wave_table(self.name(), source.clone(), path, &text)? {
             return Ok(vec![record]);
         }
         read_two_column_irradiance(self.name(), source, &text)
     }
 }
 
+fn is_wave_header(line: &str, path: &Path) -> bool {
+    line.split_once(';').is_some_and(|(label, _)| {
+        let label = label
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        let label = label.strip_suffix("[nm]").unwrap_or(&label).trim_end();
+        // A generic Wavelength heading in a .txt file is not an AvaSoft signature.
+        label == "wave"
+            || (label == "wavelength"
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| !ext.eq_ignore_ascii_case("txt")))
+    })
+}
+
 fn read_wave_table(
     reader: &str,
     source: nirs4all_formats_core::SourceFile,
+    path: &Path,
     text: &str,
 ) -> Result<Option<nirs4all_formats_core::SpectralRecord>> {
     let lines: Vec<&str> = text.lines().collect();
-    let Some(header_idx) = lines
-        .iter()
-        .position(|line| line.trim_start().to_ascii_lowercase().starts_with("wave"))
-    else {
+    let Some(header_idx) = lines.iter().position(|line| is_wave_header(line, path)) else {
         return Ok(None);
     };
-    let headers = split_delimited(lines[header_idx], ';');
-    let units = lines
-        .get(header_idx + 1)
-        .map(|line| split_delimited(line, ';'))
-        .unwrap_or_default();
+    let headers = split_fields(lines[header_idx], Some(';'))?;
+    let mut units = Vec::new();
     let mut metadata_pairs = Vec::new();
     for line in &lines[..header_idx] {
         let clean = line.trim();
@@ -101,24 +113,37 @@ fn read_wave_table(
 
     let mut axis_values = Vec::new();
     let mut columns: Vec<Vec<f64>> = vec![Vec::new(); headers.len().saturating_sub(1)];
-    for line in lines.iter().skip(header_idx + 2) {
+    for (index, line) in lines.iter().enumerate().skip(header_idx + 1) {
         if line.trim().is_empty() {
             continue;
         }
-        let cells = split_delimited(line, ';');
-        if cells.len() < headers.len() {
+        let cells = data_fields(line, Some(';'), headers.len(), index - header_idx - 1)?;
+        if axis_values.is_empty()
+            && units.is_empty()
+            && cells[0].trim_matches(['[', ']']).eq_ignore_ascii_case("nm")
+        {
+            units = cells;
             continue;
         }
-        let Some(x) = parse_number(&cells[0]) else {
-            continue;
-        };
+        let x = parse_number(&cells[0])
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| {
+                Error::InvalidRecord(format!("invalid Avantes wavelength on line {}", index + 1))
+            })?;
         axis_values.push(x);
-        for index in 1..headers.len() {
-            columns[index - 1].push(parse_number(&cells[index]).unwrap_or(f64::NAN));
+        for (index, column) in columns.iter_mut().enumerate() {
+            column.push(
+                cells
+                    .get(index + 1)
+                    .and_then(|cell| parse_number(cell))
+                    .unwrap_or(f64::NAN),
+            );
         }
     }
     if axis_values.is_empty() {
-        return Ok(None);
+        return Err(Error::InvalidRecord(
+            "Avantes wave table contains no measurements".to_string(),
+        ));
     }
 
     let mut signals = BTreeMap::new();
@@ -153,7 +178,7 @@ fn read_wave_table(
         )?;
         signals.insert(safe_signal_name(&label, "signal"), signal);
     }
-    Ok(Some(record_from_signals(
+    let mut record = record_from_signals(
         "avantes-ascii",
         reader,
         source,
@@ -161,7 +186,9 @@ fn read_wave_table(
         dominant,
         metadata_from_pairs(metadata_pairs),
         Vec::new(),
-    )?))
+    )?;
+    flag_gaps(&mut record);
+    Ok(Some(record))
 }
 
 fn read_two_column_irradiance(

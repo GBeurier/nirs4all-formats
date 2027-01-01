@@ -22,8 +22,8 @@ use serde::Serialize;
 
 /// ABI version of the C surface, independent from the crate semver.
 ///
-/// `0.2.0` adds the JSON read, export, convert and conversion-planning entry
-/// points to the `0.1.0` scaffold; every `0.1.0` symbol is unchanged.
+/// `0.3.0` distinguishes unsupported read options and ambiguous formats with
+/// their own status codes and uses the core read-options schema.
 pub const N4FMT_ABI_VERSION: &str = "0.3.0";
 
 /// Status code returned by the fallible entry points.

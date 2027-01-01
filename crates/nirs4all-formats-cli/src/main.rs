@@ -89,7 +89,7 @@ enum Command {
         /// Export format or software preset (see `targets`).
         #[arg(long = "to", value_name = "TARGET")]
         to: String,
-        /// Existing output directory.
+        /// Output directory, created if missing.
         #[arg(long, default_value = ".")]
         out: PathBuf,
         /// Write one signal only (default: every signal).
@@ -127,7 +127,7 @@ enum Command {
         /// Include hidden entries (dot-prefixed names).
         #[arg(long)]
         include_hidden: bool,
-        /// Follow filesystem symlinks (loops are not detected).
+        /// Follow symlinks within the tree and skip cycles to ancestor directories.
         #[arg(long)]
         follow_symlinks: bool,
         /// Include files with no matching reader in the output.

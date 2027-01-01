@@ -45,6 +45,8 @@ bumps **independently** from the Rust semver — see
 | Python | `nirs4all-formats` | PyPI | **Automated** — `release.yml` (`python-wheels` cibuildwheel matrix + `python-sdist` maturin) publishes via Trusted Publishing | push tag `v*` (non-pre-release) → PyPI |
 | Rust crates | `nirs4all-formats-core`, `nirs4all-formats`, `nirs4all-formats-capi`, `nirs4all-formats-cli` | crates.io | **Automated** — `release-crates.yml` publishes leaf-first. | push tag `v*` (non-pre-release) + `CARGO_REGISTRY_TOKEN` |
 | R | `nirs4allformats` / `nirs4allformats.lite` | R-universe / GitHub Release (CRAN deferred) | **Build CI-automated** — `release-r.yml` installs, smokes, builds and attaches source tarballs. R-universe builds from Git once registered; CRAN submission is a manual web form. | tag push attaches the tarballs |
+| Java | `org.nirs4all:nirs4all-formats` | Maven Central | `release-bindings.yml` bundles the native library for five platforms and verifies, signs and publishes the JAR when Central credentials and signing keys are configured. | Matching release tag, or manual dispatch on that tag with `publish=true` |
+| .NET | `Nirs4all.Formats` | NuGet.org | `release-bindings.yml` tests and packs the same five native libraries and publishes with trusted publishing or an API key. | Matching release tag, or manual dispatch on that tag with `publish=true` |
 | JS / WASM | `@nirs4all/formats-wasm` | npm | **Automated** — `release-npm.yml` builds the nodejs package, smokes it and publishes with provenance. | push tag `v*` (non-pre-release) + `NPM_TOKEN` |
 | Browser WASM | `nirs4all-formats-browser-web-*` + `nirs4all-formats-browser-web.provenance.json` | GitHub Release | **Automated** — `release-browser.yml` (pinned wasm-pack and Rust toolchain, source-path remapping, receipt of `scripts/stage_browser_release.py`, Node smoke, keyless provenance). A manual run on a tag gives the same files as a workflow artifact and writes no Release | push tag `v*` (non-pre-release) |
 | Source + provenance | — | GitHub Release | **Automated** — `release-source.yml` (reproducible git-archive tar.gz + zip, CycloneDX SBOM, `SHA256SUMS`, keyless Sigstore provenance) | push tag `v*` (non-pre-release) |
@@ -53,6 +55,11 @@ bumps **independently** from the Rust semver — see
 
 Every artifact below is also attached to the **GitHub Release** for the tag, so
 they are downloadable from one place.
+
+Java and .NET packages are workflow artifacts in `release-bindings.yml` and
+are published to their registries when configured. The native job links the
+bundled liblzma statically, inspects shared dependencies on Linux and macOS,
+and checks loading on both macOS architectures.
 
 | Binding | Registry | Exact file(s) | Upload |
 |---|---|---|---|

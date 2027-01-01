@@ -3851,6 +3851,34 @@ fn reads_synthetic_nirs_hdf5_dataset() {
 
 #[cfg(feature = "fmt-hdf5")]
 #[test]
+fn reads_hdf5_signal_units_and_warns_about_omitted_spectral_groups() {
+    let bytes = include_bytes!("fixtures/hdf5_spectral_groups/splits.h5");
+    let records = open_bytes("splits.h5", bytes).unwrap();
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record.metadata["group_path"], "/test");
+    assert!(record.provenance.warnings.iter().any(|warning| {
+        warning.starts_with("hdf5_omitted_spectral_groups:")
+            && warning.contains("selected /test; omitted /train")
+    }));
+    let irradiance = &record.signals["absolute_irradiance"];
+    assert_eq!(irradiance.signal_type, SignalType::Irradiance);
+    assert_eq!(irradiance.values, [2.0, 3.0, 4.0]);
+
+    for (name, unit, values) in [
+        ("reflectance", "1", [0.25, 0.50, 0.75]),
+        ("reflectance_2", "%", [25.0, 50.0, 75.0]),
+    ] {
+        let reflectance = &record.signals[name];
+        assert_eq!(reflectance.signal_type, SignalType::Reflectance);
+        assert_eq!(reflectance.unit.as_deref(), Some(unit));
+        assert_eq!(reflectance.values, values);
+        assert_eq!(record.metadata["signal_units"][name], unit);
+    }
+}
+
+#[cfg(feature = "fmt-hdf5")]
+#[test]
 fn reads_hdf5_data_group_aliases_and_transposed_matrix() {
     let records = open_path(workspace_file("samples/hdf5/generic_aliases_data_group.h5"))
         .expect("open hdf5 aliases");

@@ -45,12 +45,13 @@ jobs:
           # Linux builds run on Ubuntu 22.04 so the library needs glibc 2.35 at most.
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, jna: linux-x86-64, rid: linux-x64, lib: libnirs4all_formats_capi.so }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, jna: linux-aarch64, rid: linux-arm64, lib: libnirs4all_formats_capi.so }
-          - { os: macos-15, target: x86_64-apple-darwin, jna: darwin-x86-64, rid: osx-x64, lib: libnirs4all_formats_capi.dylib }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, jna: darwin-x86-64, rid: osx-x64, lib: libnirs4all_formats_capi.dylib }
           - { os: macos-15, target: aarch64-apple-darwin, jna: darwin-aarch64, rid: osx-arm64, lib: libnirs4all_formats_capi.dylib }
           - { os: windows-2022, target: x86_64-pc-windows-msvc, jna: win32-x86-64, rid: win-x64, lib: nirs4all_formats_capi.dll }
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      LZMA_API_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -67,6 +68,46 @@ jobs:
           mkdir -p "staging/jna/${{ matrix.jna }}" "staging/nuget/${{ matrix.rid }}/native"
           cp "$lib" "staging/jna/${{ matrix.jna }}/"
           cp "$lib" "staging/nuget/${{ matrix.rid }}/native/"
+      - name: Check shared-library dependencies
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        shell: bash
+        env:
+          LIBRARY: staging/jna/${{ matrix.jna }}/${{ matrix.lib }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            dependencies=$(otool -L "$LIBRARY")
+          else
+            dependencies=$(ldd "$LIBRARY")
+          fi
+          printf '%s\n' "$dependencies"
+          if [[ "$dependencies" == *liblzma* ]]; then
+            echo '::error::The native binding depends on a shared liblzma.'
+            exit 1
+          fi
+      - name: Load the macOS binding
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          LIBRARY: staging/jna/${{ matrix.jna }}/${{ matrix.lib }}
+        run: |
+          python3 - <<'PY'
+          import ctypes
+          import os
+
+          library = ctypes.CDLL(os.environ["LIBRARY"])
+          library.n4fmt_abi_version.argtypes = []
+          # c_char_p would discard the pointer that the caller must free.
+          library.n4fmt_abi_version.restype = ctypes.c_void_p
+          library.n4fmt_string_free.argtypes = [ctypes.c_void_p]
+          library.n4fmt_string_free.restype = None
+          pointer = library.n4fmt_abi_version()
+          assert pointer
+          try:
+              assert ctypes.string_at(pointer)
+          finally:
+              library.n4fmt_string_free(pointer)
+          PY
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: native-${{ matrix.jna }}

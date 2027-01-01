@@ -23,7 +23,7 @@ nirs4allformats_convert(
 
 \item{target}{Character scalar listed by \code{\link[=nirs4allformats_export_targets]{nirs4allformats_export_targets()}}.}
 
-\item{out_dir}{Character scalar. Existing output directory.}
+\item{out_dir}{Character scalar. Output directory, created if missing.}
 
 \item{signal}{Optional signal name; every signal is written by default.}
 

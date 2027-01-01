@@ -34,7 +34,8 @@ Each record from `nirs4allformats_open_records()` is a named list with `signals`
 `signal_type`, `unit`, `role`, `source` and an `axis` of `values`/`unit`/`kind`/
 `order`), `signal_type`, `targets`, `metadata`, `provenance` (reader name/version,
 per-source SHA-256, format, schema version, warnings) and `quality_flags`.
-Nothing is reshaped, aligned or dropped.
+Signed 64-bit JSON integers with magnitude above 2^53 are returned as decimal
+strings. The JSON parser may round unsigned integers above 2^63 - 1.
 
 ## Flat dataset
 
@@ -86,8 +87,15 @@ shapes:
 `nirs4allformats_walk_path(path, max_depth = NULL, include_hidden = FALSE,
 follow_symlinks = FALSE, include_unsupported = FALSE)` recursively visits a
 directory (or a single file) and returns a list of per-file outcomes. Each entry
-carries a `status` (`"parsed"`, `"error"`, or `"unsupported"`) and, when
-detected, a `format`. Only sniffing happens here; no file is fully decoded.
+carries a `status` (`"parsed"`, `"error"`, or `"unsupported"`). Recognized
+files are decoded. Parsed entries include the reader's `format` and `records`,
+which holds a list of records on the native path and a count with the CLI fallback.
+
+## Converting a file
+
+`nirs4allformats_convert(path, target, out_dir)` uses the native writer and
+creates `out_dir` if it is missing. It returns `format`, `files`, `losses` and
+`conversions`.
 
 ## Bytes and sidecars (native only)
 

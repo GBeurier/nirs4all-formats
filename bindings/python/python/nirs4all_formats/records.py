@@ -412,12 +412,35 @@ class SpectralRecordSet:
 
         x, axis, _unit, meta = self._project(signal, feature_dim)
         record_index = [int(m[f"{_RESERVED}record_index"]) for m in meta]
-        table: dict[str, list[Any]] = (
-            {key: [row.get(key) for row in meta] for key in meta[0]} if meta else {}
-        )
-        for name, values in self._targets().items():
-            table[name] = [values[i] for i in record_index]
-        for col, label in enumerate(_axis_labels(axis)):
+        metadata_names = dict.fromkeys(key for row in meta for key in row)
+        targets = self._targets()
+        labels = _axis_labels(axis)
+        spectral_names = set(labels)
+        identity_names = {
+            key for key in metadata_names if key == "sample_id" or key.startswith(_RESERVED)
+        }
+        occupied = set(metadata_names) | targets.keys() | spectral_names
+
+        def prefixed_name(prefix: str, name: str) -> str:
+            base = f"{prefix}.{name}"
+            candidate = base
+            suffix = 1
+            while candidate in occupied:
+                candidate = f"{base}#{suffix}"
+                suffix += 1
+            occupied.add(candidate)
+            return candidate
+
+        table: dict[str, list[Any]] = {}
+        for key in metadata_names:
+            collision = key in spectral_names or (key in targets and key not in identity_names)
+            column = prefixed_name("metadata", key) if collision else key
+            table[column] = [row.get(key) for row in meta]
+        for name, values in targets.items():
+            collision = name in spectral_names or name in identity_names
+            column = prefixed_name("target", name) if collision else name
+            table[column] = [values[i] for i in record_index]
+        for col, label in enumerate(labels):
             table[label] = x[:, col].tolist()
         return table
 

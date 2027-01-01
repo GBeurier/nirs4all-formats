@@ -32,7 +32,10 @@ The reader recognises two matrix forms:
   wavelength columns (strictly ascending, first value ≥ 100) defines the axis,
   followed by one spectrum per row.
 
-The delimiter (comma, semicolon, tab or whitespace) is detected per line.
+The header determines the delimiter (comma, semicolon, tab or whitespace)
+for all sample rows. Quoted cells can include delimiters and doubled double
+quotes on one physical line. Semicolon and tab tables accept decimal commas.
+Extra non-empty fields are refused. Trailing delimiters in data rows are ignored.
 
 ## What nirs4all-formats extracts
 
@@ -46,6 +49,11 @@ The delimiter (comma, semicolon, tab or whitespace) is detected per line.
   is treated as the sample id when its header is empty; preamble key/value pairs
   are preserved under `metadata.vendor`; a `row_index` is recorded.
 - **Provenance** — source file + SHA-256, reader name and version.
+- **Gaps** — empty, non-numeric and absent trailing spectral cells become
+  `NaN` in place with the `missing_spectral_values` quality flag. If a row
+  has no numeric spectral value, the reader omits it, keeps the original
+  `row_index` of later samples and warns on all retained records. Use an
+  explicit placeholder for a missing interior value in a whitespace table.
 
 ## Variants & support status
 

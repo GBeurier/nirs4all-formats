@@ -14,7 +14,7 @@ Linux x86-64/aarch64, macOS x86-64/arm64 and Windows x86-64):
 <dependency>
   <groupId>org.nirs4all</groupId>
   <artifactId>nirs4all-formats</artifactId>
-  <version>0.2.20</version>
+  <version>0.8.0</version>
 </dependency>
 ```
 
@@ -76,7 +76,8 @@ out.save(Path.of("exported"));                             // refuses to replace
 ConvertResult done = Nirs4allFormats.convert(Path.of("spectrum.spc"), "opus", Path.of("exported"));
 ```
 
-Writers never resample or convert units; what a target cannot carry is
+`convert` creates the output directory if it is missing. Writers never resample
+or convert units; what a target cannot carry is
 refused or listed in `losses` (see [Exports](../EXPORTS.md)). Failures throw
 `FormatsException`, whose `status()` is the [C ABI status](capi.md#errors).
 

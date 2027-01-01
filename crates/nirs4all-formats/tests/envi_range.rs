@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use nirs4all_formats::{
     open_envi_scene, open_path_with_options, open_with_sidecars_and_options, read_envi_calibration,
-    CubeWindow, EnviByteOrder, EnviInterleave, EnviLayoutExpectation, EnviScene, EnviSceneOptions,
-    Error, InMemorySidecars, ReadOptions, SourceFile,
+    AxisKind, CubeWindow, EnviByteOrder, EnviInterleave, EnviLayoutExpectation, EnviScene,
+    EnviSceneOptions, Error, InMemorySidecars, ReadOptions, SourceFile,
 };
 use sha2::{Digest, Sha256};
 
@@ -17,6 +17,25 @@ const BANDS: usize = 31;
 const OFFSET: usize = 7;
 
 const MAP_INFO: &str = "{UTM, 1, 1, 500000, 4100000, 30, 30, 50, North, WGS-84, units=Meters}";
+
+#[test]
+fn envi_micron_wavelengths_agree_in_records_and_calibration() {
+    let header = b"ENVI\nfile type = ENVI Standard\nsamples = 1\nlines = 1\nbands = 2\n\
+        interleave = bil\ndata type = 12\nbyte order = 0\nheader offset = 0\n\
+        wavelength = {0.9, 1.1}\nwavelength units = Microns\n";
+    let payload = vec![1, 0, 2, 0];
+    let sidecars = Arc::new(InMemorySidecars::new().with("microns.img", payload));
+    let records =
+        open_with_sidecars_and_options("microns.hdr", header, sidecars, &ReadOptions::default())
+            .unwrap();
+    let signal = &records[0].signals["spectrum"];
+    let calibration = read_envi_calibration(header).unwrap();
+    assert_eq!(signal.axis.kind, AxisKind::Wavelength);
+    assert_eq!(signal.axis.unit, "um");
+    assert_eq!(signal.axis.values, [0.9, 1.1]);
+    assert_eq!(calibration.wavelength_units.as_deref(), Some("um"));
+    assert_eq!(calibration.wavelength.as_deref(), Some(&[0.9, 1.1][..]));
+}
 
 #[test]
 fn reviewed_bil_options_resolve_the_alias_and_missing_byte_order_independently() {

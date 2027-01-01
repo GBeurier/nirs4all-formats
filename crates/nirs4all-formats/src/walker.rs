@@ -5,14 +5,12 @@
 //! list of per-path outcomes (`parsed`, `error`, or `unsupported`).
 
 use std::fs;
-use std::io::Read;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use nirs4all_formats_core::{Error, Result, SpectralRecord};
 
-use crate::registry::{builtin_probes, open_path_with_options, ReadOptions};
-
-const PROBE_HEAD_BYTES: usize = 8192;
+use crate::registry::{open_path_with_options, probe_path, ReadOptions};
 
 /// Walk a single file or a directory tree and decode every supported file.
 #[derive(Clone, Debug)]
@@ -21,7 +19,7 @@ pub struct WalkOptions {
     pub max_depth: Option<usize>,
     /// Skip entries whose file name begins with a dot.
     pub skip_hidden: bool,
-    /// Follow filesystem symlinks. Off by default to avoid loops.
+    /// Follow symlinks encountered below the root. Ancestor cycles are skipped.
     pub follow_symlinks: bool,
     /// Omit `Unsupported` outcomes from the output list.
     pub skip_unsupported: bool,
@@ -48,15 +46,15 @@ pub struct WalkEntry {
     pub outcome: WalkOutcome,
 }
 
-/// What happened for one file.
+/// What happened for one path.
 #[derive(Debug)]
 pub enum WalkOutcome {
-    /// Reader accepted the file and produced records. `format` is the matched probe.
+    /// The format comes from the first record, or the top probe for an empty result.
     Parsed {
         format: String,
         records: Vec<SpectralRecord>,
     },
-    /// Reader recognized the file but refused or failed.
+    /// A filesystem operation or decode failed.
     Error {
         candidate_format: Option<String>,
         message: String,
@@ -79,28 +77,32 @@ impl WalkOutcome {
     }
 }
 
-/// Walk a path and return one entry per visited file.
+/// Walk a path and return per-file outcomes and any directory access errors.
+/// The explicit root is followed even when symlinks within the tree are skipped.
 pub fn walk_path(root: impl AsRef<Path>, options: &WalkOptions) -> Result<Vec<WalkEntry>> {
     let root = root.as_ref();
     let mut entries = Vec::new();
-    let meta = match fs::symlink_metadata(root) {
-        Ok(meta) => meta,
-        Err(source) => {
-            return Err(Error::Io {
-                path: root.to_path_buf(),
-                source,
-            })
-        }
+    let root_error = |source| Error::Io {
+        path: root.to_path_buf(),
+        source,
     };
-    if meta.file_type().is_symlink() && !options.follow_symlinks {
-        return Ok(entries);
-    }
+    let meta = fs::metadata(root).map_err(root_error)?;
     if meta.is_file() {
         visit_file(root, options, &mut entries);
     } else if meta.is_dir() {
-        visit_dir(root, 0, options, &mut entries)?;
+        visit_dir(root, 0, options, &mut entries, &mut Vec::new()).map_err(root_error)?;
     }
     Ok(entries)
+}
+
+fn access_error(path: &Path, error: impl std::fmt::Display) -> WalkEntry {
+    WalkEntry {
+        path: path.to_path_buf(),
+        outcome: WalkOutcome::Error {
+            candidate_format: None,
+            message: error.to_string(),
+        },
+    }
 }
 
 fn visit_dir(
@@ -108,57 +110,69 @@ fn visit_dir(
     depth: usize,
     options: &WalkOptions,
     entries: &mut Vec<WalkEntry>,
-) -> Result<()> {
-    if let Some(max) = options.max_depth {
-        if depth > max {
+    ancestors: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    if options.max_depth.is_some_and(|max| depth > max) {
+        return Ok(());
+    }
+    // Track the current branch only. A second path to the same directory
+    // may be shallower and therefore have a different remaining depth.
+    let read_dir = fs::read_dir(dir)?;
+    if options.follow_symlinks {
+        let canonical = fs::canonicalize(dir)?;
+        if ancestors.contains(&canonical) {
             return Ok(());
         }
+        ancestors.push(canonical);
     }
-    let read_dir = fs::read_dir(dir).map_err(|source| Error::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-    let mut children: Vec<PathBuf> = read_dir
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .collect();
+    let mut children = Vec::new();
+    for entry in read_dir {
+        match entry {
+            Ok(entry) => children.push(entry.path()),
+            Err(error) => entries.push(access_error(dir, error)),
+        }
+    }
     children.sort();
 
     for child in children {
         if options.skip_hidden && is_hidden(&child) {
             continue;
         }
-        let meta = match fs::symlink_metadata(&child) {
-            Ok(meta) => meta,
-            Err(_) => continue,
+        let metadata = if options.follow_symlinks {
+            fs::metadata(&child)
+        } else {
+            fs::symlink_metadata(&child)
         };
-        if meta.file_type().is_symlink() && !options.follow_symlinks {
-            continue;
-        }
+        let meta = match metadata {
+            Ok(meta) => meta,
+            Err(error) => {
+                entries.push(access_error(&child, error));
+                continue;
+            }
+        };
         if meta.is_dir() {
-            visit_dir(&child, depth + 1, options, entries)?;
+            if let Err(error) = visit_dir(&child, depth + 1, options, entries, ancestors) {
+                entries.push(access_error(&child, error));
+            }
         } else if meta.is_file() {
             visit_file(&child, options, entries);
         }
+    }
+    if options.follow_symlinks {
+        ancestors.pop();
     }
     Ok(())
 }
 
 fn visit_file(path: &Path, options: &WalkOptions, entries: &mut Vec<WalkEntry>) {
-    let head = match read_head(path, PROBE_HEAD_BYTES) {
-        Ok(head) => head,
-        Err(message) => {
-            entries.push(WalkEntry {
-                path: path.to_path_buf(),
-                outcome: WalkOutcome::Error {
-                    candidate_format: None,
-                    message,
-                },
-            });
+    let probes = match probe_path(path) {
+        Ok(probes) => probes,
+        Err(error) => {
+            entries.push(access_error(path, error));
             return;
         }
     };
-    let probes = builtin_probes(&head, path);
-    if probes.is_empty() {
+    let Some(best) = probes.into_iter().next() else {
         if !options.skip_unsupported {
             entries.push(WalkEntry {
                 path: path.to_path_buf(),
@@ -166,18 +180,16 @@ fn visit_file(path: &Path, options: &WalkOptions, entries: &mut Vec<WalkEntry>) 
             });
         }
         return;
-    }
-    let best_format = probes.first().map(|probe| probe.format.clone());
+    };
     let outcome = match open_path_with_options(path, &options.read_options) {
         Ok(records) => {
-            let format = best_format
-                .clone()
-                .or_else(|| records.first().map(|r| r.provenance.format.clone()))
-                .unwrap_or_else(|| "unknown".to_string());
+            let format = records
+                .first()
+                .map_or(best.format, |r| r.provenance.format.clone());
             WalkOutcome::Parsed { format, records }
         }
         Err(err) => WalkOutcome::Error {
-            candidate_format: best_format,
+            candidate_format: Some(best.format),
             message: err.to_string(),
         },
     };
@@ -185,23 +197,6 @@ fn visit_file(path: &Path, options: &WalkOptions, entries: &mut Vec<WalkEntry>) 
         path: path.to_path_buf(),
         outcome,
     });
-}
-
-fn read_head(path: &Path, limit: usize) -> std::result::Result<Vec<u8>, String> {
-    let mut file = fs::File::open(path).map_err(|err| err.to_string())?;
-    let mut buf = vec![0u8; limit];
-    let mut total = 0;
-    while total < limit {
-        let n = file
-            .read(&mut buf[total..])
-            .map_err(|err| err.to_string())?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-    }
-    buf.truncate(total);
-    Ok(buf)
 }
 
 fn is_hidden(path: &Path) -> bool {

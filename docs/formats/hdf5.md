@@ -52,7 +52,9 @@ deep, looking for:
   orientation when non-default, and per-signal unit hints.
 - **Provenance** — source file + SHA-256, reader name and version.
 
-The reader emits one `SpectralRecord` per sample row.
+The reader emits one `SpectralRecord` per sample row in the first matching
+group. If other matching groups are found, their paths appear in a provenance
+warning on the returned records.
 
 ## Variants & support status
 

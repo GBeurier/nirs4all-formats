@@ -26,8 +26,47 @@ behind `fmt-hdf5`). The reader also exposes the sidecar resolver
 MFRSR `<stem>.yaml` QC sidecar, which is served by the resolver in the
 in-memory path and read from disk by `open_path`; its absence is silent.
 
-The generic NIRS schema is a 2-D `spectra` variable shaped `samples x wavelength`
-with a 1-D `wavelengths` axis variable and optional 1-D target variables.
+The generic NIRS schema uses a 2-D `spectra` variable with distinct sample and
+band dimensions, in that order. The 1-D axis must use the band dimension. Its
+name can be `wavelengths`, `wavelength`, `wavelength_nm`, `wavenumbers`,
+`wavenumber` or `x`. Equal dimension lengths alone do not establish alignment.
+Plain HDF5 files without dimension scales cannot establish these NetCDF
+dimensions. Use their HDF5 reader with the original `.h5` or `.hdf5` filename.
+
+## Packed numbers and missing measurements
+
+The generic reader masks declared `_FillValue`, `missing_value` (including
+multiple codes) and values outside `valid_range` or `valid_min`/`valid_max`
+before applying `stored * scale_factor + add_offset`. This applies to spectra,
+coordinates, targets and numeric sample metadata. A missing band retains its
+position as NaN (JSON `null`). A missing target retains its name with a null
+value. Either case adds the record quality flag `missing_values`. Missing
+spectral coordinates are refused. The reader also refuses stored 64-bit
+measurements and targets that cannot be represented exactly as `f64`.
+A declared integer missing code is matched before that conversion. A missing
+code stored as a double also matches its rounded value in a float variable.
+
+ARM MFRSR b1 signals with a complete companion QC matrix preserve
+measurements outside the declared validity range. The reader retains the
+per-filter QC bits and flags records with nonzero QC. Explicit missing codes
+still become NaN.
+
+## Sample variables
+
+The generic profile uses numeric 1-D vectors on the sample dimension.
+A variable with `role="target"` or `role="response"` is a declared target.
+Other explicit roles, including `role="metadata"`, go to
+`metadata.sample_variables`. Without a role, the reader keeps dimension
+coordinates, CF coordinates, ancillary variables, bounds and flag variables
+in that metadata map. Other sample vectors retain the profile's inferred
+target mapping. The warning `netcdf_inferred_sample_targets` lists those
+names. Use explicit roles to distinguish an unlabelled auxiliary series
+from a response. Variables on other dimensions are excluded.
+
+For example, given `spectra(sample, band)`, `moisture(sample)` and
+`gain(calibration)`, only `moisture` becomes an inferred target, even when
+`sample` and `calibration` have equal lengths. A `gain(sample)` variable
+listed in the `ancillary_variables` attribute is sample metadata.
 
 ## What nirs4all-formats extracts
 
@@ -35,14 +74,24 @@ with a 1-D `wavelengths` axis variable and optional 1-D target variables.
   atmospheric paths, discovered channel sets (e.g. Microtops `aot_<wavelength>`
   series, ARM MFRSR hemispheric/diffuse/direct irradiance plus voltage and
   ratio channels, ARM SURFSPECALB `surface_albedo`).
-- **Axis** — the wavelength axis variable (or, for Microtops, a wavelength axis
-  assembled by sorting the `aot_<wavelength>` variable names).
-- **Targets** — 1-D variables matching the sample dimension.
+- **Signal type** — the first recognised generic `spectra` attribute among
+  `signal_type`, `standard_name`, `long_name` and `units`. Mentions of samples
+  or a Fourier transform do not identify a quantity. An unrecognised
+  spectrum keeps the name `spectra` and type `Unknown`.
+- **Axis** — the generic axis name and units identify wavelength, wavenumber
+  (for example `cm-1`) or index. Microtops uses a wavelength axis assembled
+  by sorting the `aot_<wavelength>` variable names.
+- **Targets** — declared or inferred responses as described above.
 - **Metadata** — global attributes under `metadata.global_attributes` when the
   pure-Rust stack can decode them; per-signal QC arrays for the ARM paths.
 - **Provenance & warnings** — source file + SHA-256; the ARM QC YAML is added as
   a `qc_sidecar` source, mapping suspect/incorrect time ranges to per-record
-  `arm_mfrsr_sidecar_*` quality flags.
+  `arm_mfrsr_sidecar_*` quality flags. MFRSR compares absolute UTC times
+  including midnight crossings. Date-only epochs and offsets such as
+  `seconds since 2021-03-29 00:00:00 0:00` are supported. Invalid time units
+  disable dated rules with `arm_mfrsr_qc_skipped_invalid_time_units`.
+  If units are absent, the reader assumes seconds since midnight and warns
+  that only times of day can be compared.
 
 The reader emits one `SpectralRecord` per sample row, or per non-missing time
 row for the derived time-series products.
@@ -54,16 +103,15 @@ row for the derived time-series products.
 | Generic `spectra` + `wavelengths` schema | Supported | One record per sample row. |
 | Microtops MAN AOT NetCDF4/HDF5 series | Supported (scoped) | `aot` typed as aerosol optical thickness; `aot_std` as uncertainty. |
 | ARM MFRSR b1 7-channel time series | Experimental (local-only) | Irradiance/voltage/ratio channels + optional QC YAML sidecar. |
-| ARM SURFSPECALB 6-filter surface albedo | Experimental (local-only) | Reflectance-like `surface_albedo`; all-missing rows dropped. |
+| ARM SURFSPECALB 6-filter surface albedo | Experimental (local-only) | Reflectance-like `surface_albedo`; all-missing rows dropped, partial gaps retained as NaN with a quality flag. |
 | ANDI/MS chromatography NetCDF | Detected / refused | Recognised by ANDI variable markers; refused as non-NIRS. |
 | Real generic NIRS NetCDF schemas | Planned | Broader real-world schemas and QC handling still wanted. |
 
 ## Limitations & known gaps
 
-- ANDI/MS containers are detected via the strict NetCDF path and refused with a
-  message pointing to `pyteomics`, PyMassSpec or `pyOpenMS`. A NetCDF4-classic
-  file wrapping an HDF5 ANDI container is not re-checked in the HDF5 fallback, so
-  it surfaces as an unsupported-schema error rather than the canonical pointer.
+- Both strict NetCDF and HDF5 fallback paths check ANDI/MS variable markers
+  and refuse recognised chromatography files with a pointer to `pyteomics`,
+  PyMassSpec or `pyOpenMS`.
 - For some NetCDF4 layouts, `hdf5-reader` 0.5 mis-decodes the shared attribute
   heap; the reader then falls back to a generic contiguous-layout decoder keyed
   on standard HDF5 metadata (scanning fractal-heap hard-link records, resolving
@@ -92,5 +140,5 @@ PyrNet fixture (`samples/netcdf/pyrnet_to_l1a_output.nc`) is a locked non-NIRS
 refusal. Local-only fixtures under `samples_local/` cover the ARM MFRSR b1 file
 (4,320 observations x 7 filters, with QC YAML sidecar) and the ARM SURFSPECALB
 product (986 useful rows x 6 filters); ARM AOSMET remains a refusal. Probe
-reports `netcdf-nirs` at `Confidence::Likely`, or `andi-ms-netcdf` at
+reports `netcdf-container` at `Confidence::Likely`, or `andi-ms-netcdf` at
 `Confidence::Definite` for refused chromatography containers.

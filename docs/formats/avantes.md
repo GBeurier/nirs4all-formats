@@ -21,7 +21,10 @@ dual-licensed core.
 
 - **ASCII wave tables** — a short metadata preamble, then a `Wave;...` header
   row, an optional units row, and semicolon-delimited columns (axis first). The
-  delimiter is auto-detected. `.IRR` two-column whitespace files are parsed as a
+  reader keeps the first point when the `[nm]` units row is absent. Empty,
+  non-numeric and absent trailing measurements become `NaN` in place with
+  the `missing_spectral_values` flag. Invalid wavelengths and extra fields
+  are refused. `.IRR` two-column whitespace files are parsed as a
   single irradiance trace.
 - **Legacy binary (AvaSoft 6/7)** — a 400-byte header stored as little-endian
   `float32` values: `version_id` (= 70) at byte 0, spectrometer id and user name

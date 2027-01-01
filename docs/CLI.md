@@ -32,8 +32,12 @@ The installed Python extension calls the Rust registry directly.
 
 `scan` recursively walks a directory (or a single file) and prints one line
 per visited entry with status `parsed` / `error` / `unsupported`, an end
-summary on stderr, and a structured JSON payload when `--json` is set. Hidden
-entries and symlinks are skipped by default. The same surface is exposed
+summary on stderr, and a structured JSON payload when `--json` is set.
+The scanner decodes recognized files and reports the number of records.
+By default it skips hidden entries, links below the root and unsupported files.
+It follows a root link supplied explicitly. Use `--follow-symlinks` to visit
+linked files and subdirectories, including targets outside the tree. Cycles
+to ancestor directories are skipped. The same surface is exposed
 natively to Python via `nirs4all_formats.walk_path(...)` and to R via
 `nirs4allformats_walk_path(...)`.
 

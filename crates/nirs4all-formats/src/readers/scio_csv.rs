@@ -7,9 +7,10 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
+use crate::readers::csv_like::{flag_gaps, spectral_values, SkippedRows};
 use crate::readers::util::{
-    detect_delimiter, normalize_key, parse_number, provenance, read_bytes, split_delimited,
-    text_lossy_from_bytes,
+    data_fields, detect_delimiter, normalize_key, parse_number, provenance, read_bytes,
+    split_fields, text_lossy_from_bytes,
 };
 use crate::Reader;
 
@@ -27,7 +28,10 @@ impl Reader for ScioCsvReader {
         }
         let text = String::from_utf8_lossy(head);
         let first = text.lines().find(|line| !line.trim().is_empty())?;
-        let first_fields = split_delimited(first, detect_delimiter(first));
+        // The first line of a developer export is free-form preamble text.
+        let first_fields = detect_delimiter(first)
+            .and_then(|delimiter| split_fields(first, delimiter))
+            .unwrap_or_default();
         if band_columns(&first_fields, "band").len() >= 32 {
             return Some(FormatProbe::new(
                 "scio-csv",
@@ -80,20 +84,26 @@ fn read_band_export(
     let Some(header_line) = lines.next() else {
         return Ok(None);
     };
-    let delimiter = detect_delimiter(header_line);
-    let headers = split_delimited(header_line, delimiter);
+    let Ok(delimiter) = detect_delimiter(header_line) else {
+        return Ok(None);
+    };
+    let Ok(headers) = split_fields(header_line, delimiter) else {
+        return Ok(None);
+    };
     let band_indices = band_columns(&headers, "band");
     if band_indices.len() < 32 {
         return Ok(None);
     }
 
     let mut records = Vec::new();
+    let mut skipped_rows = SkippedRows::default();
     for (row_index, line) in lines.enumerate() {
-        let cells = split_delimited(line, delimiter);
-        if cells.len() < headers.len() {
+        let cells = data_fields(line, delimiter, headers.len(), row_index)?;
+        let values = spectral_values(&cells, band_indices.iter().map(|(index, _)| *index));
+        if values.iter().all(|v| v.is_nan()) {
+            skipped_rows.add(row_index);
             continue;
         }
-        let values = values_for_indices(&cells, &band_indices)?;
         let metadata = BTreeMap::from([
             ("row_index".to_string(), json!(row_index)),
             ("layout".to_string(), json!("band_columns")),
@@ -116,9 +126,10 @@ fn read_band_export(
     }
     if records.is_empty() {
         return Err(Error::InvalidRecord(
-            "SCiO band CSV contains no complete data rows".to_string(),
+            "SCiO band CSV contains no numeric spectral values".to_string(),
         ));
     }
+    skipped_rows.warn(&mut records);
     Ok(Some(records))
 }
 
@@ -134,7 +145,9 @@ fn read_developer_export(
     let header_index = lines
         .iter()
         .position(|line| {
-            let fields = split_delimited(line, detect_delimiter(line));
+            let Ok(fields) = detect_delimiter(line).and_then(|d| split_fields(line, d)) else {
+                return false;
+            };
             fields
                 .iter()
                 .any(|field| normalize_key(field) == "sample_id")
@@ -143,13 +156,13 @@ fn read_developer_export(
         .ok_or_else(|| {
             Error::InvalidRecord("SCiO developer CSV missing spectrum header".to_string())
         })?;
-    let delimiter = detect_delimiter(lines[header_index]);
-    let headers = split_delimited(lines[header_index], delimiter);
+    let delimiter = detect_delimiter(lines[header_index])?;
+    let headers = split_fields(lines[header_index], delimiter)?;
     let type_row_index = header_index + 1;
     let data_start = if lines
         .get(type_row_index)
-        .map(|line| line.trim_start().starts_with("int,"))
-        .unwrap_or(false)
+        .and_then(|line| split_fields(line, delimiter).ok())
+        .is_some_and(|fields| fields.first().is_some_and(|cell| cell == "int"))
     {
         type_row_index + 1
     } else {
@@ -182,27 +195,29 @@ fn read_developer_export(
         ));
     }
 
-    let preamble = preamble_metadata(&lines[..header_index]);
+    let preamble = preamble_metadata(&lines[..header_index], delimiter)?;
     let spectral_columns = groups
         .iter()
         .flat_map(|(_, indices, _, _)| indices.iter().map(|(index, _)| *index))
         .collect::<Vec<_>>();
     let mut records = Vec::new();
+    let mut skipped_rows = SkippedRows::default();
     for (row_offset, line) in lines.iter().skip(data_start).enumerate() {
-        let cells = split_delimited(line, delimiter);
-        if cells.len() < headers.len() {
-            continue;
-        }
+        let cells = data_fields(line, delimiter, headers.len(), row_offset)?;
         let mut signals = Vec::new();
         for (name, indices, signal_type, unit) in &groups {
             signals.push(SignalSpec {
                 name: (*name).to_string(),
                 role: (*name).to_string(),
                 axis: axis_for_indices(indices),
-                values: values_for_indices(&cells, indices)?,
+                values: spectral_values(&cells, indices.iter().map(|(index, _)| *index)),
                 signal_type: signal_type.clone(),
                 unit: unit.clone(),
             });
+        }
+        if signals.iter().all(|s| s.values.iter().all(|v| v.is_nan())) {
+            skipped_rows.add(row_offset);
+            continue;
         }
         let (metadata, targets) =
             row_metadata_and_targets(&headers, &cells, &spectral_columns, &preamble, row_offset);
@@ -217,9 +232,10 @@ fn read_developer_export(
     }
     if records.is_empty() {
         return Err(Error::InvalidRecord(
-            "SCiO developer CSV contains no complete data rows".to_string(),
+            "SCiO developer CSV contains no numeric spectral values".to_string(),
         ));
     }
+    skipped_rows.warn(&mut records);
     Ok(records)
 }
 
@@ -258,7 +274,7 @@ fn build_record(
         )?;
         signals.insert(spec.name, signal);
     }
-    let record = SpectralRecord {
+    let mut record = SpectralRecord {
         signals,
         signal_type: dominant,
         targets,
@@ -266,6 +282,7 @@ fn build_record(
         provenance: provenance("scio-csv", reader, source, warnings),
         quality_flags: Vec::new(),
     };
+    flag_gaps(&mut record);
     record.validate_envelope()?;
     Ok(record)
 }
@@ -288,24 +305,10 @@ fn axis_for_indices(indices: &[(usize, f64)]) -> Vec<f64> {
     indices.iter().map(|(_, wavelength)| *wavelength).collect()
 }
 
-fn values_for_indices(cells: &[String], indices: &[(usize, f64)]) -> Result<Vec<f64>> {
-    indices
-        .iter()
-        .map(|(index, _)| {
-            cells
-                .get(*index)
-                .and_then(|cell| parse_number(cell))
-                .ok_or_else(|| {
-                    Error::InvalidRecord("SCiO CSV contains non-numeric signal value".to_string())
-                })
-        })
-        .collect()
-}
-
-fn preamble_metadata(lines: &[&str]) -> BTreeMap<String, Value> {
+fn preamble_metadata(lines: &[&str], delimiter: Option<char>) -> Result<BTreeMap<String, Value>> {
     let mut metadata = BTreeMap::new();
     for line in lines {
-        let cells = split_delimited(line, detect_delimiter(line));
+        let cells = split_fields(line, delimiter)?;
         let key = cells
             .first()
             .map(|value| normalize_key(value))
@@ -326,7 +329,7 @@ fn preamble_metadata(lines: &[&str]) -> BTreeMap<String, Value> {
             metadata.insert(key, json!(value));
         }
     }
-    metadata
+    Ok(metadata)
 }
 
 fn row_metadata_and_targets(

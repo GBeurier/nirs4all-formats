@@ -7,9 +7,11 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
+use crate::readers::csv_like::flag_gaps;
 use crate::readers::util::{
-    detect_delimiter, normalize_key, parse_number, read_bytes, record_from_signals,
-    safe_signal_name, signal_type_from_label, split_delimited, text_lossy_from_bytes,
+    data_fields, detect_delimiter, drop_extra_empty_fields, normalize_key, parse_number,
+    read_bytes, record_from_signals, safe_signal_name, signal_type_from_label, split_fields,
+    text_lossy_from_bytes,
 };
 use crate::Reader;
 
@@ -49,8 +51,13 @@ impl Reader for SpectralTableReader {
     }
 }
 
-pub(crate) fn spectral_table_can_parse_text(text: &str, path: &Path) -> bool {
-    parse_spectral_table_text(text, path).is_ok()
+pub(crate) fn spectral_table_can_parse_text(text: &str, _path: &Path) -> bool {
+    // A probe can end inside a quoted cell. Decoding still checks every line.
+    parse_spectral_table_text(text).is_ok()
+        || (!text.ends_with('\n')
+            && text
+                .rsplit_once('\n')
+                .is_some_and(|(complete, _)| parse_spectral_table_text(complete).is_ok()))
 }
 
 pub(crate) fn read_spectral_table_bytes(
@@ -61,18 +68,17 @@ pub(crate) fn read_spectral_table_bytes(
     warnings: Vec<String>,
 ) -> Result<Vec<SpectralRecord>> {
     let (text, source) = text_lossy_from_bytes(path, bytes);
-    read_spectral_table_text(&text, source, path, format, reader, warnings)
+    read_spectral_table_text(&text, source, format, reader, warnings)
 }
 
 fn read_spectral_table_text(
     text: &str,
     source: SourceFile,
-    path: &Path,
     format: &'static str,
     reader: &str,
     mut warnings: Vec<String>,
 ) -> Result<Vec<SpectralRecord>> {
-    let parsed = parse_spectral_table_text(text, path)?;
+    let parsed = parse_spectral_table_text(text)?;
     warnings.extend(parsed.warnings);
     let mut signals = BTreeMap::new();
     let mut dominant = SignalType::Unknown;
@@ -98,7 +104,7 @@ fn read_spectral_table_text(
         signals.insert(name, signal);
     }
 
-    let record = record_from_signals(
+    let mut record = record_from_signals(
         format,
         reader,
         source,
@@ -107,6 +113,7 @@ fn read_spectral_table_text(
         parsed.metadata,
         warnings,
     )?;
+    flag_gaps(&mut record);
     Ok(vec![record])
 }
 
@@ -136,7 +143,7 @@ struct TableLayout {
     notes: Vec<String>,
 }
 
-fn parse_spectral_table_text(text: &str, path: &Path) -> Result<ParsedTable> {
+fn parse_spectral_table_text(text: &str) -> Result<ParsedTable> {
     let lines: Vec<&str> = text.lines().collect();
     let layout = find_layout(&lines)?;
     if layout.headers.len() < 2 {
@@ -149,36 +156,60 @@ fn parse_spectral_table_text(text: &str, path: &Path) -> Result<ParsedTable> {
     let mut axis = Vec::new();
     let mut columns = vec![Vec::<f64>::new(); expected_columns - 1];
     let mut skipped_rows = 0usize;
+    let mut footer = None;
+    let mut warnings = Vec::new();
 
-    for raw in lines.iter().skip(layout.data_start) {
-        let line = trim_bom(raw).trim();
-        if line.is_empty() || is_section_marker(line) {
+    for (index, raw) in lines.iter().enumerate().skip(layout.data_start) {
+        let line = trim_bom(raw);
+        if line.trim().is_empty() || is_section_marker(line) {
             continue;
         }
-        if is_comment(line) {
+        if is_comment(line)
+            && !(layout.delimiter == Some(';') && line.trim_start().starts_with(';'))
+        {
             continue;
         }
-        let fields = split_fields(line, layout.delimiter);
-        let numbers: Vec<f64> = fields
-            .iter()
-            .filter_map(|field| parse_number(field))
-            .collect();
-        if numbers.len() < expected_columns {
-            if !axis.is_empty() {
-                break;
+        let mut fields = split_fields(line, layout.delimiter)?;
+        drop_extra_empty_fields(&mut fields, expected_columns);
+        let Some(x) = fields
+            .first()
+            .and_then(|field| parse_number(field))
+            .filter(|x| x.is_finite())
+        else {
+            if axis.is_empty() {
+                skipped_rows += 1;
+            } else {
+                footer.get_or_insert(index + 1);
             }
-            skipped_rows += 1;
             continue;
+        };
+        if let Some(first) = footer {
+            warnings.push(format!(
+                "row_spectral_table_numeric_rows_after_invalid_axis:line_{first}"
+            ));
+            break;
         }
-        axis.push(numbers[0]);
+        if fields.len() > expected_columns {
+            return Err(Error::InvalidRecord(format!(
+                "spectral table line {} has {} fields, expected at most {expected_columns}",
+                index + 1,
+                fields.len()
+            )));
+        }
+        axis.push(x);
         for (index, values) in columns.iter_mut().enumerate() {
-            values.push(numbers[index + 1]);
+            values.push(
+                fields
+                    .get(index + 1)
+                    .and_then(|field| parse_number(field))
+                    .unwrap_or(f64::NAN),
+            );
         }
     }
 
-    if axis.len() < 2 || columns.iter().any(|values| values.len() != axis.len()) {
+    if axis.len() < 2 || columns.iter().flatten().all(|v| v.is_nan()) {
         return Err(Error::InvalidRecord(
-            "spectral table contains fewer than two complete numeric rows".to_string(),
+            "spectral table needs two axis points and numeric signal data".to_string(),
         ));
     }
 
@@ -190,12 +221,16 @@ fn parse_spectral_table_text(text: &str, path: &Path) -> Result<ParsedTable> {
         .map(String::as_str)
         .or_else(|| metadata_value(&layout.metadata_pairs, "x_units"))
         .or_else(|| metadata_value(&layout.metadata_pairs, "xaxisunit"));
-    let axis_unit = infer_axis_unit(axis_header, axis_unit_hint, path, &axis);
+    let axis_unit = infer_axis_unit(axis_header, axis_unit_hint, &axis);
     let axis_kind = infer_axis_kind(axis_header, &axis_unit);
 
     let parsed_columns = columns
         .into_iter()
         .enumerate()
+        // Trailing delimiters in the heading do not declare a signal.
+        .filter(|(index, values)| {
+            !layout.headers[index + 1].is_empty() || values.iter().any(|v| !v.is_nan())
+        })
         .map(|(index, values)| {
             let header = layout.headers[index + 1].as_str();
             let unit_hint = layout
@@ -217,7 +252,6 @@ fn parse_spectral_table_text(text: &str, path: &Path) -> Result<ParsedTable> {
         })
         .collect::<Vec<_>>();
 
-    let mut warnings = Vec::new();
     if skipped_rows > 0 {
         warnings.push(format!("row_spectral_table_skipped_rows:{skipped_rows}"));
     }
@@ -249,21 +283,31 @@ fn find_layout(lines: &[&str]) -> Result<TableLayout> {
             collect_metadata_line(line, &mut metadata_pairs, &mut notes);
             continue;
         }
-        if let Some(headers) = descriptive_header_from_line(strip_comment_marker(line)) {
-            descriptive_header = Some(headers);
+        let header = strip_comment_marker(line);
+        let Ok(delimiter) = detect_delimiter(header) else {
+            // Splitting an ambiguous heading on spaces would mislabel columns.
+            collect_metadata_line(line, &mut metadata_pairs, &mut notes);
             continue;
-        }
-
-        let delimiter = delimiter_for_line(line);
-        let fields = split_fields(line, delimiter);
-        if is_header_fields(&fields) {
-            let units = find_units_row(lines, index + 1, fields.len(), delimiter);
+        };
+        if let Some(headers) = descriptive_header_from_line(header, delimiter) {
+            if delimiter.is_none() {
+                // Descriptive whitespace headings (e.g. SPECPR) can precede
+                // additional metadata before the actual numeric block.
+                descriptive_header = Some(headers);
+                continue;
+            }
+            if axis_heading_follows(lines, index + 1) {
+                // For example "Wavelength range,350-2500 nm" above the table.
+                collect_metadata_line(line, &mut metadata_pairs, &mut notes);
+                continue;
+            }
+            let units = find_units_row(lines, index + 1, headers.len(), delimiter);
             let data_start = units
                 .as_ref()
                 .map(|(_, row_index)| row_index + 1)
                 .unwrap_or(index + 1);
             return Ok(TableLayout {
-                headers: fields,
+                headers,
                 units: units.map(|(fields, _)| fields),
                 data_start,
                 delimiter,
@@ -272,21 +316,22 @@ fn find_layout(lines: &[&str]) -> Result<TableLayout> {
             });
         }
 
-        if looks_like_numeric_data_line(line, delimiter) {
+        // Keep boundary tabs, which can delimit an initial missing value.
+        let data_delimiter = detect_delimiter(raw).unwrap_or(delimiter);
+        if !is_comment(line) && starts_with_axis(raw, data_delimiter) {
             let headers = descriptive_header
                 .clone()
-                .or_else(|| synthetic_headers_from_metadata(&metadata_pairs));
+                .or_else(|| synthetic_headers_from_metadata(&metadata_pairs))
+                .filter(|headers| starts_numeric_block(raw, data_delimiter, headers.len()));
             if let Some(headers) = headers {
-                if consecutive_numeric_rows(lines, index, headers.len(), delimiter) >= 2 {
-                    return Ok(TableLayout {
-                        headers,
-                        units: None,
-                        data_start: index,
-                        delimiter,
-                        metadata_pairs,
-                        notes,
-                    });
-                }
+                return Ok(TableLayout {
+                    headers,
+                    units: None,
+                    data_start: index,
+                    delimiter: data_delimiter,
+                    metadata_pairs,
+                    notes,
+                });
             }
         }
 
@@ -309,7 +354,8 @@ fn find_units_row(
         if line.is_empty() || is_comment(line) || is_section_marker(line) {
             continue;
         }
-        let fields = split_fields(line, delimiter);
+        let mut fields = split_fields(raw, delimiter).ok()?;
+        drop_extra_empty_fields(&mut fields, width);
         if fields.len() == width && is_unit_row(&fields) {
             return Some((fields, offset));
         }
@@ -343,7 +389,7 @@ fn collect_metadata_line(
         }
     }
 
-    let fields = split_fields(cleaned, delimiter_for_line(cleaned));
+    let fields = split_fields(cleaned, Some('\t')).unwrap_or_default();
     if cleaned.contains('\t')
         && fields.len() >= 2
         && fields[0]
@@ -412,9 +458,10 @@ fn synthetic_headers_from_metadata(
     Some(vec![axis, y_label])
 }
 
-fn descriptive_header_from_line(line: &str) -> Option<Vec<String>> {
+fn descriptive_header_from_line(line: &str, delimiter: Option<char>) -> Option<Vec<String>> {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("wavelength")
+    if delimiter.is_none()
+        && lower.contains("wavelength")
         && lower.contains("reflectance")
         && lower.contains("standard deviation")
     {
@@ -425,8 +472,7 @@ fn descriptive_header_from_line(line: &str) -> Option<Vec<String>> {
         ]);
     }
 
-    let delimiter = delimiter_for_line(line);
-    let fields = split_fields(line, delimiter);
+    let fields = split_fields(line, delimiter).ok()?;
     if is_header_fields(&fields) {
         Some(fields)
     } else {
@@ -456,66 +502,55 @@ fn is_unit_row(fields: &[String]) -> bool {
             .all(|field| parse_number(field).is_none() && field.len() <= 32)
 }
 
-fn looks_like_numeric_data_line(line: &str, delimiter: Option<char>) -> bool {
+fn starts_with_axis(line: &str, delimiter: Option<char>) -> bool {
     split_fields(line, delimiter)
-        .iter()
-        .filter(|field| parse_number(field).is_some())
-        .count()
-        >= 2
+        .ok()
+        .and_then(|fields| fields.first().and_then(|field| parse_number(field)))
+        .is_some_and(f64::is_finite)
 }
 
-fn consecutive_numeric_rows(
-    lines: &[&str],
-    start: usize,
-    width: usize,
-    delimiter: Option<char>,
-) -> usize {
-    let mut count = 0usize;
+/// Without a delimited heading, prose such as "3 replicates" or a heading with
+/// spaces in its labels must not be paired with narrower numeric rows.
+fn starts_numeric_block(line: &str, delimiter: Option<char>, width: usize) -> bool {
+    data_fields(line, delimiter, width, 0).is_ok_and(|fields| {
+        fields.len() == width
+            && fields.iter().skip(1).all(|field| {
+                parse_number(field).is_some()
+                    || !field.chars().any(char::is_alphanumeric)
+                    || ["na", "n/a", "null", "none"]
+                        .iter()
+                        .any(|gap| field.eq_ignore_ascii_case(gap))
+            })
+    })
+}
+
+/// Whether another delimited axis heading occurs before the numeric rows.
+fn axis_heading_follows(lines: &[&str], start: usize) -> bool {
     for raw in lines.iter().skip(start) {
         let line = trim_bom(raw).trim();
-        if line.is_empty() || is_comment(line) {
+        if line.is_empty() || is_section_marker(line) || is_metadata_assignment(line) {
             continue;
         }
-        let numeric_count = split_fields(line, delimiter)
-            .iter()
-            .filter(|field| parse_number(field).is_some())
-            .count();
-        if numeric_count >= width {
-            count += 1;
-        } else if count > 0 {
-            break;
+        let header = strip_comment_marker(line);
+        let Ok(delimiter) = detect_delimiter(header) else {
+            continue;
+        };
+        if starts_with_axis(line, delimiter) {
+            return false;
         }
-        if count >= 3 {
-            break;
+        let names_axis = |fields: Vec<String>| {
+            let label = fields[0].to_ascii_lowercase();
+            ["wavelength", "wavenumber", "frequency"]
+                .iter()
+                .any(|name| label.contains(name))
+        };
+        if delimiter.is_some()
+            && descriptive_header_from_line(header, delimiter).is_some_and(names_axis)
+        {
+            return true;
         }
     }
-    count
-}
-
-fn split_fields(line: &str, delimiter: Option<char>) -> Vec<String> {
-    let cleaned = line.trim().trim_matches('"');
-    if let Some(delimiter) = delimiter {
-        split_delimited(cleaned, delimiter)
-    } else if let Some(delimiter) = delimiter_for_line(cleaned) {
-        split_delimited(cleaned, delimiter)
-    } else {
-        cleaned
-            .split_whitespace()
-            .map(|field| field.trim().trim_matches('"').to_string())
-            .collect()
-    }
-}
-
-fn delimiter_for_line(line: &str) -> Option<char> {
-    let counts = [',', ';', '\t']
-        .into_iter()
-        .map(|delimiter| (delimiter, line.matches(delimiter).count()))
-        .collect::<Vec<_>>();
-    if counts.iter().any(|(_, count)| *count > 0) {
-        Some(detect_delimiter(line))
-    } else {
-        None
-    }
+    false
 }
 
 fn trim_bom(line: &str) -> &str {
@@ -562,7 +597,7 @@ fn build_metadata(
     metadata
 }
 
-fn infer_axis_unit(header: &str, unit_hint: Option<&str>, path: &Path, axis: &[f64]) -> String {
+fn infer_axis_unit(header: &str, unit_hint: Option<&str>, axis: &[f64]) -> String {
     let combined = format!("{} {}", header, unit_hint.unwrap_or_default()).to_ascii_lowercase();
     if combined.contains("cm-1")
         || combined.contains("cm^-1")
@@ -582,25 +617,28 @@ fn infer_axis_unit(header: &str, unit_hint: Option<&str>, path: &Path, axis: &[f
         || combined.contains('\u{00b5}')
     {
         "um".to_string()
+    } else if combined.contains("thz") {
+        "THz".to_string()
+    } else if combined.contains("ghz") {
+        "GHz".to_string()
+    } else if combined.contains("mhz") {
+        "MHz".to_string()
+    } else if combined.contains("khz") {
+        "kHz".to_string()
     } else if combined.contains("hz") {
         "hz".to_string()
     } else if combined.contains(" ev") || combined.ends_with("ev") {
         "eV".to_string()
     } else if header.to_ascii_lowercase().contains("wavelength") {
-        infer_wavelength_unit_from_values(path, axis)
+        infer_wavelength_unit_from_values(axis)
     } else {
         "index".to_string()
     }
 }
 
-fn infer_wavelength_unit_from_values(path: &Path, axis: &[f64]) -> String {
-    let ext = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn infer_wavelength_unit_from_values(axis: &[f64]) -> String {
     let max_axis = axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if ext == "asc" || max_axis <= 50.0 {
+    if max_axis <= 50.0 {
         "um".to_string()
     } else {
         "nm".to_string()
@@ -702,6 +740,8 @@ fn axis_label_score(label: &str) -> u8 {
     let lower = label.to_ascii_lowercase();
     if lower.contains("wavelength")
         || lower.contains("wavenumber")
+        || lower.contains("frequency")
+        || lower.contains("hz")
         || lower.contains("cm-1")
         || lower.contains("cm^-1")
         || lower.contains("1/cm")

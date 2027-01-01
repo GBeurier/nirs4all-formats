@@ -5,7 +5,8 @@ use nirs4all_formats_core::{AxisKind, Confidence, FormatProbe, Result, SignalTyp
 use serde_json::{json, Value};
 
 use crate::readers::util::{
-    safe_signal_name, signal_type_from_label, single_signal_record, SingleSignalSpec,
+    label_has_micrometer_unit, safe_signal_name, signal_type_from_label, single_signal_record,
+    SingleSignalSpec,
 };
 use crate::Reader;
 
@@ -999,17 +1000,22 @@ fn quoted_tail(value: &str) -> Option<String> {
 
 fn axis_kind_and_unit(label: &str) -> (AxisKind, String) {
     let lower = label.to_ascii_lowercase();
-    if lower.contains("wavenumber") || lower.contains("raman shift") || lower.contains("cm-1") {
+    let tokens = || lower.split(|ch: char| !ch.is_alphabetic());
+    if lower.contains("wavenumber")
+        || lower.contains("wave number")
+        || lower.contains("raman shift")
+        || lower.contains("cm-1")
+    {
         (AxisKind::Wavenumber, "cm-1".to_string())
-    } else if lower.contains("nanometer") || lower == "nm" || lower.contains("(nm)") {
+    } else if tokens().any(|token| matches!(token, "nm" | "nanometer" | "nanometers")) {
         (AxisKind::Wavelength, "nm".to_string())
-    } else if lower.contains("micrometer") || lower.contains("um") {
+    } else if label_has_micrometer_unit(&lower) {
         (AxisKind::Wavelength, "um".to_string())
     } else if lower.contains("hertz") || lower.contains("hz") {
         (AxisKind::Frequency, unit_from_label(label))
     } else if let Some(unit) = time_unit_from_label(&lower) {
         (AxisKind::Time, unit.to_string())
-    } else if lower.contains("ev") {
+    } else if tokens().any(|token| token == "ev") {
         (AxisKind::Energy, "eV".to_string())
     } else {
         (AxisKind::Index, unit_from_label(label))
@@ -1326,4 +1332,72 @@ fn le_f64(bytes: &[u8], offset: usize) -> Result<f64> {
     Ok(f64::from_le_bytes(
         data.try_into().expect("slice length checked"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_spc_x_codes_to_axis_units() {
+        use AxisKind::{Energy, Frequency, Index, Time, Wavelength, Wavenumber};
+
+        let expected = [
+            (Index, "index"),
+            (Wavenumber, "cm-1"),
+            (Wavelength, "um"),
+            (Wavelength, "nm"),
+            (Time, "s"),
+            (Time, "min"),
+            (Frequency, "Hz"),
+            (Frequency, "kHz"),
+            (Frequency, "MHz"),
+            (Index, "m/z"),
+            (Index, "ppm"),
+            (Time, "d"),
+            (Time, "year"),
+            (Wavenumber, "cm-1"),
+            (Energy, "eV"),
+            (Index, "index"),
+            (Index, "index"),
+            (Index, "index"),
+            (Index, "deg"),
+            (Index, "degF"),
+            (Index, "degC"),
+            (Index, "K"),
+            (Index, "index"),
+            (Time, "ms"),
+            (Time, "us"),
+            (Time, "ns"),
+            (Frequency, "GHz"),
+            (Index, "index"),
+            (Index, "index"),
+            (Index, "index"),
+            (Time, "h"),
+        ];
+        for (code, (kind, unit)) in (0u8..).zip(expected) {
+            let label = x_label_from_code(code);
+            assert_eq!(
+                axis_kind_and_unit(label),
+                (kind, unit.into()),
+                "{code}: {label}"
+            );
+        }
+        assert_eq!(
+            axis_kind_and_unit(x_label_from_code(255)),
+            (Index, "index".into())
+        );
+    }
+
+    #[test]
+    fn classifies_custom_spc_axis_labels() {
+        for (label, kind, unit) in [
+            ("Wave number", AxisKind::Wavenumber, "cm-1"),
+            ("Wavelength [µm]", AxisKind::Wavelength, "um"),
+            ("Event number", AxisKind::Index, "index"),
+        ] {
+            let custom = labels_from_fields(true, label.as_bytes(), 0, 0, 0);
+            assert_eq!(axis_kind_and_unit(&custom.x), (kind, unit.into()));
+        }
+    }
 }

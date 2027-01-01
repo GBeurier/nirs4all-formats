@@ -26,6 +26,11 @@ A single header row followed by one row per sample. The header mixes:
 The delimiter is auto-detected per file (comma, semicolon or tab). For `.csv`,
 all three delimiters are considered; `.tsv` is tab-only; `.txt` uses the
 detected delimiter with a slightly stricter threshold to avoid false positives.
+Quoted fields can contain delimiters and doubled double quotes. Decimal commas
+are accepted in semicolon and tab tables, or inside a quoted field in a comma
+table. Each record must fit on one physical line. Ambiguous mixed delimiters,
+malformed quoting and data rows with extra non-empty fields are refused.
+Trailing delimiters in data rows are ignored.
 
 ## What nirs4all-formats extracts
 
@@ -39,6 +44,11 @@ detected delimiter with a slightly stricter threshold to avoid false positives.
 - **Metadata** — identifier columns map to `metadata.sample_id`; other non-numeric
   columns are kept under their header name; a `row_index` is recorded.
 - **Provenance** — source file + SHA-256, reader name and version.
+- **Gaps** — empty, non-numeric and absent trailing spectral cells become
+  `NaN` in place with the `missing_spectral_values` quality flag. Rows without
+  any numeric spectral values are omitted. Each retained record carries a
+  warning with the number and first zero-based data index of omitted rows.
+  A file without any numeric spectral values is refused.
 
 ## Variants & support status
 

@@ -28,16 +28,26 @@ column is the axis. The reader recognises the axis from any of:
 - a metadata descriptor such as `First Column: X` / `X Units`, including
   JASCO-style `XUNITS` / `YUNITS` followed by `XYDATA`.
 
-The delimiter (comma, tab or whitespace) is auto-detected and the native axis
-order (ascending or descending) is preserved.
+The delimiter (comma, semicolon, tab or whitespace) is auto-detected and the
+native axis order (ascending or descending) is preserved. Quoted fields can
+contain delimiters and doubled double quotes on one physical line.
 
 ## What nirs4all-formats extracts
 
 - **Signals** — one signal per numeric column after the axis, named from the
   column header (e.g. `absorbance`, `dn_white`, `reflectance`, `s000`). The
   signal type is inferred from the label when possible, otherwise `Unknown`.
-- **Axis** — values and unit from the first column; the axis kind
-  (Wavelength/Wavenumber/Index) follows the declared unit.
+- **Axis** — values and unit from the first column. Frequency axes retain
+  prefixes such as `GHz` and `THz`. For a `Wavelength` header without a
+  unit, a maximum value of 50 or less implies `um`, otherwise `nm`. This
+  heuristic also applies to `.asc`.
+- **Gaps** — a valid axis point is kept when a signal cell is empty,
+  non-numeric or missing at the end of the row. The value becomes `NaN`
+  and the record carries `missing_spectral_values`. A whitespace table
+  needs an explicit placeholder such as `NA` for an interior gap, and its
+  first row must have one field per heading. Extra non-empty fields are
+  refused. Trailing delimiters are ignored. An invalid axis cell ends the
+  numeric block, with a warning if further numeric rows follow.
 - **Metadata** — vendor key/value lines are preserved under `metadata.vendor`.
 - **Provenance** — source file + SHA-256, reader name and version.
 

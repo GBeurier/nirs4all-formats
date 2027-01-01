@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,7 +11,9 @@ use nirs4all_formats_core::{
 use serde_json::{json, Value};
 
 use crate::readers::hdf5_helpers::{hdf5_start, open_hdf5};
-use crate::readers::util::{provenance, safe_signal_name, signal_type_from_label, IntoF64};
+use crate::readers::util::{
+    axis_kind_from_label, provenance, safe_signal_name, signal_type_from_label, IntoF64,
+};
 use crate::registry::ReadOptions;
 use crate::sidecars::FsSidecars;
 use crate::Reader;
@@ -121,7 +123,9 @@ pub(crate) fn read_hdf5_records(
         root.attributes()
             .map_err(|error| Error::InvalidRecord(format!("HDF5 attribute error: {error}")))?,
     );
-    let candidate = find_candidate_group(&root, "/", 0)?.ok_or_else(|| {
+    let mut groups = CandidateGroups::default();
+    groups.scan(&root, "/", 0)?;
+    let candidate = groups.selected.ok_or_else(|| {
         Error::InvalidRecord(
             "HDF5 contains no spectra dataset with matching wavelength axis".to_string(),
         )
@@ -144,19 +148,28 @@ pub(crate) fn read_hdf5_records(
         .iter()
         .map(|signal| signal.spectra_name.clone())
         .collect::<Vec<_>>();
-    let (target_columns, warnings) = target_columns(
+    let (target_columns, mut warnings) = target_columns(
         &candidate.group,
         sample_count,
         &candidate.axis_name,
         &spectra_names,
     )?;
+    if !groups.omitted_paths.is_empty() {
+        warnings.push(format!(
+            "hdf5_omitted_spectral_groups: selected {}; omitted {}",
+            candidate.group_path,
+            groups.omitted_paths.join(", ")
+        ));
+    }
+    warnings.extend(groups.warnings);
     let group_attributes =
         attribute_map(candidate.group.attributes().map_err(|error| {
             Error::InvalidRecord(format!("HDF5 group attribute error: {error}"))
         })?);
-    let axis_kind = axis_kind(&candidate.axis_name, &candidate.axis);
-    let axis_unit = attr_string(&candidate.axis, "units")
-        .unwrap_or_else(|| default_axis_unit(&candidate.axis_name, &axis_kind));
+    let axis_unit = attr_string(&candidate.axis, "units");
+    let axis_kind = axis_kind_from_label(&candidate.axis_name, axis_unit.as_deref());
+    let axis_unit =
+        axis_unit.unwrap_or_else(|| default_axis_unit(&candidate.axis_name, &axis_kind));
 
     let mut records = Vec::with_capacity(sample_count);
     for sample_index in 0..sample_count {
@@ -175,7 +188,6 @@ pub(crate) fn read_hdf5_records(
         let mut signals = BTreeMap::new();
         let mut dominant = SignalType::Unknown;
         for payload in &signal_payloads {
-            let signal_name = unique_signal_name(&payload.signal_name, &signals);
             if dominant == SignalType::Unknown {
                 dominant = payload.signal_type.clone();
             }
@@ -185,10 +197,10 @@ pub(crate) fn read_hdf5_records(
                 vec!["x".to_string()],
                 payload.signal_type.clone(),
                 payload.signal_unit.clone(),
-                signal_name.clone(),
+                payload.signal_name.clone(),
                 "file",
             )?;
-            signals.insert(signal_name, signal);
+            signals.insert(payload.signal_name.clone(), signal);
         }
         let record = SpectralRecord {
             signals,
@@ -219,28 +231,48 @@ struct CandidateSignal {
     layout: SpectraLayout,
 }
 
-fn find_candidate_group(
-    group: &Group,
-    group_path: &str,
-    depth: usize,
-) -> Result<Option<CandidateGroup>> {
-    if let Some(candidate) = find_candidate_in_group(group, group_path)? {
-        return Ok(Some(candidate));
+#[derive(Default)]
+struct CandidateGroups {
+    selected: Option<CandidateGroup>,
+    omitted_paths: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl CandidateGroups {
+    fn scan(&mut self, group: &Group, group_path: &str, depth: usize) -> Result<()> {
+        match find_candidate_in_group(group, group_path) {
+            Ok(Some(candidate)) if self.selected.is_none() => self.selected = Some(candidate),
+            Ok(Some(candidate)) => self.omitted_paths.push(candidate.group_path),
+            Ok(None) => {}
+            Err(error) => self.report_scan_error(group_path, error)?,
+        }
+
+        if depth >= 4 {
+            return Ok(());
+        }
+        let child_groups = match group.groups() {
+            Ok(groups) => groups,
+            Err(error) => {
+                let error = Error::InvalidRecord(format!("HDF5 group traversal error: {error}"));
+                return self.report_scan_error(group_path, error);
+            }
+        };
+        for child in child_groups {
+            let child_path = join_hdf5_path(group_path, child.name());
+            self.scan(&child, &child_path, depth + 1)?;
+        }
+        Ok(())
     }
 
-    if depth >= 4 {
-        return Ok(None);
-    }
-    let child_groups = group
-        .groups()
-        .map_err(|error| Error::InvalidRecord(format!("HDF5 group traversal error: {error}")))?;
-    for child in child_groups {
-        let child_path = join_hdf5_path(group_path, child.name());
-        if let Some(candidate) = find_candidate_group(&child, &child_path, depth + 1)? {
-            return Ok(Some(candidate));
+    fn report_scan_error(&mut self, group_path: &str, error: Error) -> Result<()> {
+        if self.selected.is_none() {
+            return Err(error);
         }
+        self.warnings.push(format!(
+            "hdf5_spectral_group_scan_incomplete: {group_path}: {error}"
+        ));
+        Ok(())
     }
-    Ok(None)
 }
 
 fn find_candidate_in_group(group: &Group, group_path: &str) -> Result<Option<CandidateGroup>> {
@@ -304,6 +336,7 @@ struct SignalPayload {
 }
 
 fn read_signal_payloads(candidate: &CandidateGroup) -> Result<Vec<SignalPayload>> {
+    let mut signal_names = BTreeSet::new();
     candidate
         .signals
         .iter()
@@ -316,11 +349,20 @@ fn read_signal_payloads(candidate: &CandidateGroup) -> Result<Vec<SignalPayload>
                 )));
             }
             let signal_unit = attr_string(&signal.spectra, "units");
-            let signal_label = signal_unit
-                .as_deref()
-                .unwrap_or_else(|| default_signal_label(&signal.spectra_name));
-            let signal_type = signal_type_from_label(signal_label);
-            let signal_name = safe_signal_name(signal_label, "absorbance");
+            let default_label = default_signal_label(&signal.spectra_name);
+            let mut signal_label = signal_unit.as_deref().unwrap_or(default_label);
+            let mut signal_type = signal_type_from_label(signal_label);
+            if signal_type == SignalType::Unknown {
+                let dataset_type = signal_type_from_label(&signal.spectra_name);
+                if dataset_type != SignalType::Unknown {
+                    signal_label = default_label;
+                    signal_type = dataset_type;
+                }
+            }
+            let signal_name = unique_signal_name(
+                safe_signal_name(signal_label, "absorbance"),
+                &mut signal_names,
+            );
             Ok(SignalPayload {
                 spectra_name: signal.spectra_name.clone(),
                 signal_name,
@@ -513,14 +555,14 @@ fn base_metadata(
     metadata
 }
 
-fn unique_signal_name(base: &str, signals: &BTreeMap<String, SpectralArray>) -> String {
-    if !signals.contains_key(base) {
-        return base.to_string();
+fn unique_signal_name(base: String, names: &mut BTreeSet<String>) -> String {
+    if names.insert(base.clone()) {
+        return base;
     }
     let mut suffix = 2;
     loop {
         let candidate = format!("{base}_{suffix}");
-        if !signals.contains_key(&candidate) {
+        if names.insert(candidate.clone()) {
             return candidate;
         }
         suffix += 1;
@@ -588,35 +630,6 @@ where
         .as_slice_memory_order()
         .ok_or_else(|| Error::InvalidRecord(format!("HDF5 {context} array is not contiguous")))?;
     values.iter().cloned().map(IntoF64::into_f64).collect()
-}
-
-fn axis_kind(axis_name: &str, axis: &Dataset) -> AxisKind {
-    let unit = attr_string(axis, "units")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let name = axis_name.to_ascii_lowercase();
-    let compact_name = name.replace([' ', '_', '-'], "");
-    let compact_unit = unit.replace([' ', '_'], "");
-    if name.contains("wavenumber")
-        || compact_name == "wn"
-        || compact_name.starts_with("wncm")
-        || compact_unit.contains("cm-1")
-        || compact_unit.contains("cm^-1")
-        || compact_unit.contains("1/cm")
-        || unit.contains("cm")
-    {
-        AxisKind::Wavenumber
-    } else if name.contains("wavelength")
-        || compact_name == "wl"
-        || compact_name.starts_with("wlnm")
-        || compact_name.contains("lambda")
-        || unit.contains("nm")
-        || unit.contains("um")
-    {
-        AxisKind::Wavelength
-    } else {
-        AxisKind::Index
-    }
 }
 
 fn default_axis_unit(axis_name: &str, axis_kind: &AxisKind) -> String {

@@ -42,8 +42,8 @@ Add the facade crate to your project.
 cargo add nirs4all-formats
 ```
 
-Default features bundle HDF5, MATLAB, Parquet and OpenSpecy. Build a leaner
-core, or target `wasm32`, by turning them off:
+Default features bundle HDF5, MATLAB, Parquet, OpenSpecy and raster support.
+Build a leaner core by turning them off:
 
 ```bash
 cargo build -p nirs4all-formats --no-default-features                       # core readers only
@@ -58,6 +58,7 @@ cargo build -p nirs4all-formats --no-default-features \
 | `fmt-matlab` | on | MATLAB v5 / v7.3 and prospectr RData (**requires `fmt-hdf5`**) |
 | `fmt-parquet` | on | Arrow / Parquet tables |
 | `fmt-openspecy` | on | OpenSpecy RDS spectroscopy objects |
+| `fmt-raster` | on | Explicit grayscale raster and Cubert TIFF profiles |
 
 ## Command-line tool
 
@@ -74,7 +75,7 @@ See the [usage guide](usage.md) and [CLI contract](CLI.md) for commands.
 ## R
 
 The complete package is `nirs4allformats`. The
-`nirs4allformats.lite` package omits Parquet. See the [R binding guide](bindings/r.md)
+`nirs4allformats.lite` package omits Parquet and raster support. See the [R binding guide](bindings/r.md)
 for binary installation, native builds and the CLI transport.
 
 ```bash

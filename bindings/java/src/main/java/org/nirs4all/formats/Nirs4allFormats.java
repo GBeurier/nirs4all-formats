@@ -121,13 +121,13 @@ public final class Nirs4allFormats {
         return planConversion(records, target, new PlanOptions());
     }
 
-    /** Read {@code input} and save its export into the existing directory {@code outputDir}. */
+    /** Read {@code input} and save its export, creating {@code outputDir} if needed. */
     public static ConvertResult convert(Path input, String target, Path outputDir) {
         return convert(input, target, outputDir, new WriteOptions());
     }
 
     /**
-     * Read {@code input} and save its export into the existing directory {@code outputDir}.
+     * Read {@code input} and save its export, creating {@code outputDir} if needed.
      * Existing files are kept, and nothing is written, unless {@link WriteOptions#overwrite} is set.
      */
     public static ConvertResult convert(Path input, String target, Path outputDir, WriteOptions options) {

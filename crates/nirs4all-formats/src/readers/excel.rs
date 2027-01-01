@@ -9,8 +9,8 @@ use nirs4all_formats_core::{
 use serde_json::{json, Value};
 
 use crate::readers::util::{
-    normalize_key, parse_number, read_bytes as read_path_bytes, safe_signal_name,
-    signal_type_from_label, single_signal_record, SingleSignalSpec,
+    label_has_micrometer_unit, normalize_key, parse_number, read_bytes as read_path_bytes,
+    safe_signal_name, signal_type_from_label, single_signal_record, SingleSignalSpec,
 };
 use crate::Reader as NirsReader;
 
@@ -159,13 +159,14 @@ fn read_sheet_records(
         })
         .collect::<Result<Vec<_>>>()?;
     let descriptor = axis_descriptor(&headers, &spectral_columns);
-    let (axis_kind, axis_unit) = axis_kind_unit(descriptor);
-    let signal_label = descriptor
+    let (axis_description, data_description) = descriptor_parts(descriptor.unwrap_or_default());
+    let (axis_kind, axis_unit) = axis_kind_unit(axis_description);
+    let signal_label = data_description
         .and_then(data_label)
         .unwrap_or_else(|| "absorbance".to_string());
     let signal_type = signal_type_from_label(&signal_label);
     let signal_name = canonical_signal_name(&signal_label, &signal_type);
-    let signal_unit = descriptor.and_then(data_unit);
+    let signal_unit = data_description.and_then(data_unit);
 
     let mut records = Vec::new();
     for (row_index, row) in rows.iter().enumerate().skip(1) {
@@ -361,29 +362,59 @@ fn is_axis_descriptor(header: &str) -> bool {
     lower.starts_with("axis:") || lower.starts_with("axis ")
 }
 
-fn axis_kind_unit(descriptor: Option<&str>) -> (AxisKind, String) {
-    let lower = descriptor.unwrap_or_default().to_ascii_lowercase();
-    if lower.contains("wavenumber") || lower.contains("cm-1") || lower.contains("cm^-1") {
+fn axis_kind_unit(axis_description: &str) -> (AxisKind, String) {
+    let lower = axis_description.to_ascii_lowercase();
+    if lower.contains("wavenumber")
+        || lower.contains("cm-1")
+        || lower.contains("cm^-1")
+        || lower.contains("1/cm")
+    {
         (AxisKind::Wavenumber, "cm-1".to_string())
+    } else if label_has_micrometer_unit(&lower) {
+        (AxisKind::Wavelength, "um".to_string())
     } else {
         (AxisKind::Wavelength, "nm".to_string())
     }
 }
 
-fn data_label(descriptor: &str) -> Option<String> {
-    descriptor
-        .split('/')
-        .find_map(|part| strip_label_prefix(part, "data:"))
-        .map(|label| label.split('(').next().unwrap_or(label).trim().to_string())
-        .filter(|label| !label.is_empty())
+fn descriptor_parts(descriptor: &str) -> (&str, Option<&str>) {
+    const DATA_PREFIX: &str = "data:";
+    for (separator, _) in descriptor.match_indices('/') {
+        let part = descriptor[separator + 1..].trim_start();
+        if part
+            .get(..DATA_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(DATA_PREFIX))
+        {
+            return (
+                &descriptor[..separator],
+                Some(part[DATA_PREFIX.len()..].trim()),
+            );
+        }
+    }
+    (descriptor, None)
 }
 
-fn data_unit(descriptor: &str) -> Option<String> {
-    let data_part = descriptor
-        .split('/')
-        .find_map(|part| strip_label_prefix(part, "data:"))?;
+fn data_label(data_part: &str) -> Option<String> {
+    let label = data_part.split('(').next()?.trim();
+    (!label.is_empty()).then(|| label.to_string())
+}
+
+fn data_unit(data_part: &str) -> Option<String> {
     let start = data_part.find('(')?;
-    let end = data_part[start + 1..].find(')')? + start + 1;
+    // The parentheses of `log(1/R)` hold an argument, not a unit.
+    let label = data_part[..start].to_ascii_lowercase();
+    if label.ends_with("log") || label.ends_with("log10") {
+        return None;
+    }
+    let mut depth = 0;
+    let end = data_part[start..].char_indices().find_map(|(index, ch)| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(start + index)
+    })?;
     let unit = data_part[start + 1..end].trim();
     if unit.is_empty() || unit == "-" {
         None
@@ -392,12 +423,17 @@ fn data_unit(descriptor: &str) -> Option<String> {
     }
 }
 
-fn strip_label_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    let trimmed = value.trim();
-    if trimmed.len() < prefix.len() || !trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        return None;
+#[cfg(test)]
+#[test]
+fn reads_data_units_with_nested_parentheses() {
+    for (data_part, expected) in [
+        ("Absorbance (log(1/R))", Some("log(1/R)")),
+        ("Irradiance (W/(m² nm)) (calibrated)", Some("W/(m² nm)")),
+        ("log(1/R)", None),
+        ("Absorbance (-)", None),
+    ] {
+        assert_eq!(data_unit(data_part).as_deref(), expected, "{data_part}");
     }
-    Some(trimmed[prefix.len()..].trim())
 }
 
 fn canonical_signal_name(label: &str, signal_type: &SignalType) -> String {

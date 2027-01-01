@@ -130,8 +130,19 @@ openBytes("spectrum.jdx", new Uint8Array(buffer));
 
 ## 8. Scan a directory
 
-The walker recurses a folder, probes each file and labels it
-`parsed` / `error` / `unsupported`.
+The walker uses the same ranked candidates as `probe_path`, including HDF5
+signatures after large user blocks. It decodes recognized files. A `parsed`
+entry reports the format of the first record when available. On a decode
+error the `candidate_format` is the highest-ranked probe. Unsupported files
+are omitted unless requested. The native Python and R bindings return the
+decoded records. The CLI and wrappers using its JSON output return a count.
+
+The walker follows an explicitly supplied root link. It ignores links inside
+the tree by default. With `follow_symlinks` enabled, it follows linked files
+and directories, including targets outside the tree, and skips cycles to
+ancestors. Distinct paths to the same target can produce separate entries.
+An inaccessible root directory fails the scan. A failed traversal below
+the root produces an `error` entry and scanning continues with siblings.
 
 ```bash
 nirs4all-formats scan path/to/dir --max-depth 2 --include-unsupported --json

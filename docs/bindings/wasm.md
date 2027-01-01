@@ -58,7 +58,7 @@ try {
   const records = openBytes(file.name, bytes);
   // ... use records[0].signals, .metadata, .provenance
 } catch (err) {
-  // Sidecar formats throw UnsupportedSidecar — supply companions instead:
+  // For a known paired input, supply its companions:
   const records = openWithSidecars("cube.img", imgBytes, { "cube.hdr": hdrBytes });
 }
 ```
@@ -111,14 +111,15 @@ contract](../formats/envi-sli.md#reusable-range-reads-and-calibration).
 The WASM build compiles `fmt-hdf5`, `fmt-matlab` and `fmt-parquet` **on**, so
 single-file HDF5/NetCDF payloads, MATLAB MAT / RData, Parquet tables and the
 HDF5-backed sidecar formats (FGI XML+HDF5, NetCDF MFRSR, Allotrope ADF) all
-decode in the browser. The core uses browser-compatible compression
-(`lzma-rs` for RData, snappy/zstd for Parquet) and a pure-Rust HDF5 stack, so no
-C dependency is needed. Check `features()` at runtime to confirm what a given
-bundle was compiled with.
+decode in the browser. The HDF5 stack is pure Rust. The WASM build compiles
+bundled C sources for `liblzma-sys` and `zstd-sys` using Clang, and the resulting
+bundle runs in the browser. Check `features()` for the features in a given bundle.
 
-Sidecar formats (ENVI Standard, ENVI SLI, AVIRIS/ERDAS LAN, FGI XML+HDF5,
-NetCDF MFRSR) return `UnsupportedSidecar` from `openBytes`; route them through
-`openWithSidecars` with a `{ name: Uint8Array }` map of companion files.
+For paired formats such as ENVI Standard, ENVI SLI, AVIRIS/ERDAS LAN,
+FGI XML+HDF5 and NetCDF MFRSR, use `openWithSidecars` with a
+`{ name: Uint8Array }` map of companion files. `openBytes` may return
+`unsupported_sidecar` for an identified format, or `unsupported_format` when
+detection itself needs the companion.
 
 ## Tests
 

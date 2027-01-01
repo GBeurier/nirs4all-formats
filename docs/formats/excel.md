@@ -38,8 +38,9 @@ Optional sibling worksheets named `metadata`/`meta`/`samples` and
   type are inferred from the axis descriptor's `data:` label (e.g. `absorbance`,
   `reflectance`, `raw`); absent a descriptor the signal defaults to `absorbance`.
 - **Axis** — values from the numeric headers. The descriptor selects the axis:
-  `wavenumber`/`cm-1` gives kind `Wavenumber` (`cm-1`), otherwise kind
-  `Wavelength` (`nm`). The signal unit is taken from the descriptor's parentheses
+  `wavenumber`/`cm-1` gives kind `Wavenumber` (`cm-1`). For a `Wavelength`
+  axis, `µm`, `um`, `micrometer` or `micron` selects `um`, and the default
+  is `nm`. The signal unit is taken from the data descriptor's parentheses
   when present.
 - **Targets** — numeric non-spectral columns become `targets`; the `references`
   sheet contributes additional numeric targets joined by `sample_id`.

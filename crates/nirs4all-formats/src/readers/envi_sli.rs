@@ -11,7 +11,7 @@ use nirs4all_formats_core::{
 };
 use serde_json::json;
 
-use crate::readers::util::normalize_key;
+use crate::readers::util::{label_has_micrometer_unit, normalize_key};
 use crate::registry::{cube_pixels, cube_region, ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
 use crate::Reader;
@@ -625,7 +625,7 @@ fn axis_unit_kind(value: Option<&str>) -> (String, AxisKind) {
         ("unknown".to_string(), AxisKind::Wavelength)
     } else if normalized.contains("nanometer") || normalized == "nm" {
         ("nm".to_string(), AxisKind::Wavelength)
-    } else if normalized.contains("micrometer") || normalized.contains("um") {
+    } else if label_has_micrometer_unit(&normalized) {
         ("um".to_string(), AxisKind::Wavelength)
     } else if normalized.contains("wavenumber")
         || normalized.contains("cm-1")

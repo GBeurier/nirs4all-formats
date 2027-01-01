@@ -5,6 +5,7 @@ use super::{
     parse_exact_integer, parse_usize, CubeAddressSpace, CubeLayout, EnviInterleave, StandardCube,
     CUBE_CONTEXT, CUBE_EXTENSIONS, READER,
 };
+use crate::readers::util::label_has_micrometer_unit;
 use crate::registry::cube_region;
 use crate::{
     CubeWindow, Error, FsSidecars, ReadOptions, Result, SidecarResolver, SourceFile, SpectralRecord,
@@ -149,10 +150,11 @@ impl EnviCalibration {
 }
 
 fn wavelength_unit(raw: &str) -> String {
-    let canonical = match raw.to_ascii_lowercase().as_str() {
+    let lower = raw.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
         "nanometer" | "nanometers" | "nm" => "nm",
-        "micrometer" | "micrometers" | "um" | "µm" | "μm" => "um",
         "wavenumber" | "wavenumbers" | "cm-1" | "1/cm" => "cm-1",
+        unit if label_has_micrometer_unit(unit) => "um",
         _ => raw,
     };
     canonical.to_owned()

@@ -6,10 +6,11 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
+use crate::readers::csv_like::{flag_gaps, spectral_values, SkippedRows};
 use crate::readers::foss_winisi::ZERO_CONSTITUENTS_WARNING;
 use crate::readers::util::{
-    detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
-    split_delimited, text_lossy_from_bytes, SingleSignalSpec,
+    data_fields, detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
+    split_fields, text_lossy_from_bytes, SingleSignalSpec,
 };
 use crate::Reader;
 
@@ -25,7 +26,7 @@ impl Reader for SpectralMatrixReader {
             return None;
         }
         let text = String::from_utf8_lossy(head);
-        find_matrix_layout(&text).ok().map(|_| {
+        find_matrix_layout(&text, true).ok().map(|_| {
             FormatProbe::new(
                 "spectral-matrix",
                 self.name(),
@@ -46,7 +47,7 @@ impl Reader for SpectralMatrixReader {
         bytes: &[u8],
     ) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
         let (text, source) = text_lossy_from_bytes(path, bytes);
-        let layout = find_matrix_layout(&text)?;
+        let layout = find_matrix_layout(&text, false)?;
         read_matrix_records(&text, source, self.name(), layout)
     }
 }
@@ -60,7 +61,7 @@ struct MatrixLayout {
     metadata_pairs: BTreeMap<String, String>,
 }
 
-fn find_matrix_layout(text: &str) -> Result<MatrixLayout> {
+fn find_matrix_layout(text: &str, probing: bool) -> Result<MatrixLayout> {
     let lines: Vec<&str> = text.lines().collect();
     let mut metadata_pairs = BTreeMap::<String, String>::new();
     let mut axis_block: Option<Vec<f64>> = None;
@@ -77,9 +78,42 @@ fn find_matrix_layout(text: &str) -> Result<MatrixLayout> {
             continue;
         }
 
-        let delimiter = delimiter_for_line(line);
-        let headers = split_fields(line, delimiter);
-        if axis_block.is_some() && headers.iter().all(|header| parse_number(header).is_some()) {
+        let parsed = detect_delimiter(raw).and_then(|delimiter| {
+            let headers = split_fields(raw, delimiter).or_else(|error| {
+                // The probe may end inside a quoted wavelength. Only use complete
+                // columns for detection. Decoding validates the full header.
+                if probing && index + 1 == lines.len() && !text.ends_with('\n') {
+                    if let Some((prefix, _)) = delimiter.and_then(|d| raw.rsplit_once(d)) {
+                        return split_fields(prefix, delimiter);
+                    }
+                }
+                Err(error)
+            })?;
+            Ok((delimiter, headers))
+        });
+        let (delimiter, headers) = match parsed {
+            Ok(parsed) => parsed,
+            // Free preamble text need not follow the table syntax, but a
+            // malformed wavelength header must not be passed over.
+            Err(error) => {
+                let numbers = raw
+                    .split([',', ';', '\t'])
+                    .filter(|field| parse_number(field).is_some())
+                    .count();
+                if numbers >= 10 {
+                    return Err(error);
+                }
+                saw_preamble = true;
+                collect_metadata_line(line, &mut metadata_pairs);
+                continue;
+            }
+        };
+        // Boundary tabs around the axis line add empty fields.
+        if axis_block.is_some()
+            && headers
+                .iter()
+                .all(|header| header.is_empty() || parse_number(header).is_some())
+        {
             continue;
         }
         if let Some(axis) = axis_block.clone() {
@@ -146,24 +180,15 @@ fn read_matrix_records(
     let lines: Vec<&str> = text.lines().collect();
     let constituents_start = winisi_constituents_start(&lines, &layout);
     let mut records = Vec::new();
+    let mut skipped_rows = SkippedRows::default();
     for (row_index, raw) in lines.iter().skip(layout.data_start).enumerate() {
-        let line = raw.trim();
-        if line.is_empty() {
+        if raw.trim().is_empty() && !raw.contains('\t') {
             continue;
         }
-        let cells = split_fields(line, layout.delimiter);
-        if cells.len() < layout.headers.len() {
-            continue;
-        }
-        let values = layout
-            .spectral_indices
-            .iter()
-            .map(|column| parse_number(&cells[*column]))
-            .collect::<Option<Vec<_>>>();
-        let Some(values) = values else {
-            continue;
-        };
-        if values.len() != layout.axis.len() {
+        let cells = data_fields(raw, layout.delimiter, layout.headers.len(), row_index)?;
+        let values = spectral_values(&cells, layout.spectral_indices.iter().copied());
+        if values.iter().all(|v| v.is_nan()) {
+            skipped_rows.add(row_index);
             continue;
         }
 
@@ -195,7 +220,7 @@ fn read_matrix_records(
             }
         }
 
-        records.push(single_signal_record(
+        let mut record = single_signal_record(
             "spectral-matrix",
             reader,
             source.clone(),
@@ -215,14 +240,17 @@ fn read_matrix_records(
                 .then(|| ZERO_CONSTITUENTS_WARNING.to_string())
                 .into_iter()
                 .collect(),
-        )?);
+        )?;
+        flag_gaps(&mut record);
+        records.push(record);
     }
 
     if records.is_empty() {
         return Err(Error::InvalidRecord(
-            "spectral matrix contains no complete sample rows".to_string(),
+            "spectral matrix contains no numeric spectral values".to_string(),
         ));
     }
+    skipped_rows.warn(&mut records);
     Ok(records)
 }
 
@@ -246,19 +274,17 @@ fn winisi_constituents_start(lines: &[&str], layout: &MatrixLayout) -> Option<us
 }
 
 fn next_numeric_line(lines: &[&str], start: usize) -> Option<Vec<f64>> {
-    for raw in lines.iter().skip(start) {
-        let numbers = raw
-            .split_whitespace()
-            .filter_map(parse_number)
-            .collect::<Vec<_>>();
-        if numbers.len() >= 2 {
-            return Some(numbers);
-        }
-        if !raw.trim().is_empty() {
-            return None;
-        }
-    }
-    None
+    let raw = lines
+        .iter()
+        .skip(start)
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())?;
+    let fields = split_fields(raw, detect_delimiter(raw).ok()?).ok()?;
+    let numbers = fields
+        .iter()
+        .map(|field| parse_number(field))
+        .collect::<Option<Vec<_>>>()?;
+    (numbers.len() >= 2).then_some(numbers)
 }
 
 fn looks_like_spectral_axis(axis: &[f64]) -> bool {
@@ -295,30 +321,6 @@ fn is_sample_id_header(header: &str) -> bool {
         normalized.as_str(),
         "sample" | "sample_id" | "sampleid" | "id"
     )
-}
-
-fn split_fields(line: &str, delimiter: Option<char>) -> Vec<String> {
-    let cleaned = line.trim().trim_matches('"');
-    if let Some(delimiter) = delimiter {
-        split_delimited(cleaned, delimiter)
-    } else {
-        cleaned
-            .split_whitespace()
-            .map(|field| field.trim().trim_matches('"').to_string())
-            .collect()
-    }
-}
-
-fn delimiter_for_line(line: &str) -> Option<char> {
-    let counts = [',', ';', '\t']
-        .into_iter()
-        .map(|delimiter| (delimiter, line.matches(delimiter).count()))
-        .collect::<Vec<_>>();
-    if counts.iter().any(|(_, count)| *count > 0) {
-        Some(detect_delimiter(line))
-    } else {
-        None
-    }
 }
 
 fn is_supported_extension(path: &Path) -> bool {

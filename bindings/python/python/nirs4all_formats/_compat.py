@@ -161,7 +161,8 @@ def walk_path(
     """Recursively scan a tree and return per-file outcomes.
 
     Each entry is a dict with at least `path` and `status` ∈ {`parsed`,
-    `error`, `unsupported`}. Parsed entries also carry `format` and `records`.
+    `error`, `unsupported`}. Recognized files are decoded. Parsed entries carry
+    `format` and `records`, a record list on the native path or a count on the CLI path.
     """
 
     if _native is not None:
@@ -292,8 +293,9 @@ def convert_path(
 ) -> dict[str, Any]:
     """Read ``path`` and save its spectra to ``target`` files in ``out_dir``.
 
-    ``options`` are those of :func:`write_records`. Nothing is written when a file exists and ``overwrite`` is
-    false. Returns ``format``, the saved ``files`` as paths, and ``losses``.
+    ``out_dir`` must already exist. ``options`` are those of :func:`write_records`.
+    Nothing is written when a file exists and ``overwrite`` is false. Returns
+    ``format``, the saved ``files`` as paths, and ``losses``.
     """
 
     output = write_records(open_records(path), target, **options)

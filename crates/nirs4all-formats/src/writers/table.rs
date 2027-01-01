@@ -205,7 +205,7 @@ fn push_row(out: &mut String, cells: &[String], delimiter: char) {
     out.push_str("\r\n");
 }
 
-/// Many importers, including ours, do not honour quoted separators.
+/// Keep text cells compatible with importers that ignore CSV quoting.
 fn plain(text: &str, delimiter: char, context: &mut Context<'_>) -> String {
     if !text.contains([delimiter, '"', '\n', '\r']) {
         return text.to_string();

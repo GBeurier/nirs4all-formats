@@ -43,11 +43,11 @@ optional \code{coords}, \code{signal_type}, \code{unit}, \code{role}, \code{sour
 }
 \description{
 Decodes a single file through the Rust \code{nirs4all-formats} registry and returns the
-normalized records exactly as the core emits them, as nested R lists. Format
-detection is content-based: the file is sniffed and dispatched to the
-highest-confidence reader. No reshaping, alignment or column-building is done
-here -- this is the faithful, lossless view of the Rust \code{SpectralRecord}
-model. For a flat spectral matrix use \code{\link[=nirs4allformats_open_dataset]{nirs4allformats_open_dataset()}}.
+normalized records as nested R lists. Format detection is content-based.
+The file is sniffed and dispatched to the
+highest-confidence reader. Signed 64-bit JSON integers with magnitude above
+2^53 are returned as decimal strings. Unsigned values above 2^63 - 1 may
+round. For a flat spectral matrix use \code{\link[=nirs4allformats_open_dataset]{nirs4allformats_open_dataset()}}.
 
 Parser logic lives only in Rust; this function never parses bytes itself. It
 dispatches through the native extendr library when available and otherwise

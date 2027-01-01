@@ -7,7 +7,10 @@ use hdf5_reader::messages::datatype::Datatype as HdfDatatype;
 use hdf5_reader::messages::layout::DataLayout;
 use hdf5_reader::messages::HdfMessage;
 use hdf5_reader::{Attribute, Dataset, H5Type, Hdf5File};
-use netcdf_reader::{NcAttrValue, NcAttribute, NcFile, NcMetadataMode, NcOpenOptions, NcVariable};
+use netcdf_reader::{
+    masked::MaskParams, unpack::UnpackParams, NcAttrValue, NcAttribute, NcDimension, NcFile,
+    NcMetadataMode, NcOpenOptions, NcType, NcVariable,
+};
 use nirs4all_formats_core::{
     AxisKind, Confidence, Error, FormatProbe, Result, SidecarResolver, SignalType, SourceFile,
     SpectralArray, SpectralAxis, SpectralRecord,
@@ -15,7 +18,10 @@ use nirs4all_formats_core::{
 use serde_json::{json, Value};
 
 use crate::readers::hdf5_helpers::{hdf5_origin, hdf5_start, open_hdf5};
-use crate::readers::util::{provenance, single_signal_record, SingleSignalSpec};
+use crate::readers::util::{
+    axis_kind_from_label, provenance, signal_type_from_label, single_signal_record, IntoF64,
+    SingleSignalSpec,
+};
 use crate::registry::{ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
 use crate::Reader;
@@ -451,12 +457,12 @@ fn read_microtops_man_netcdf4_records(
 
     let std_values = read_microtops_std_channels(file, channels, sample_count)?;
     let metadata_floats = validate_float_series_lengths(
-        read_optional_netcdf_float_series(file, MICROTOPS_METADATA_FLOATS),
+        read_optional_netcdf_series(file, MICROTOPS_METADATA_FLOATS, read_netcdf_1d_f64)?,
         sample_count,
         "Microtops NetCDF",
     )?;
     let metadata_ints = validate_int_series_lengths(
-        read_optional_netcdf_int_series(file, MICROTOPS_METADATA_INTS),
+        read_optional_netcdf_series(file, MICROTOPS_METADATA_INTS, read_netcdf_1d_i64)?,
         sample_count,
         "Microtops NetCDF",
     )?;
@@ -573,6 +579,13 @@ fn build_microtops_records(input: MicrotopsBuildInput<'_>) -> Result<Vec<Spectra
             metadata.insert(name.clone(), json!(values[row_index]));
         }
 
+        let mut quality_flags = Vec::new();
+        if signals
+            .values()
+            .any(|signal| signal.values.iter().any(|value| value.is_nan()))
+        {
+            quality_flags.push("missing_values".into());
+        }
         let mut warnings = vec!["microtops_man_netcdf_experimental".to_string()];
         warnings.extend(input.extra_warnings.iter().cloned());
         let record = SpectralRecord {
@@ -586,7 +599,7 @@ fn build_microtops_records(input: MicrotopsBuildInput<'_>) -> Result<Vec<Spectra
                 input.source.clone(),
                 warnings,
             ),
-            quality_flags: Vec::new(),
+            quality_flags,
         };
         record.validate_envelope()?;
         records.push(record);
@@ -693,10 +706,10 @@ fn read_microtops_std_channels(
     let mut std_channels = Vec::new();
     for channel in channels {
         let std_name = format!("{}_std", channel.name);
-        let values = match read_netcdf_1d_f64(file, &std_name) {
-            Ok(values) => values,
-            Err(_) => return Ok(None),
-        };
+        if file.variable(&std_name).is_err() {
+            return Ok(None);
+        }
+        let values = read_netcdf_1d_f64(file, &std_name)?;
         if values.len() != sample_count {
             return Err(Error::InvalidRecord(format!(
                 "Microtops NetCDF channel {std_name} length does not match AOT channels"
@@ -1197,25 +1210,18 @@ fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> 
         .map(|relative| start + relative)
 }
 
-fn read_optional_netcdf_float_series(file: &NcFile, names: &[&str]) -> Vec<(String, Vec<f64>)> {
+fn read_optional_netcdf_series<T>(
+    file: &NcFile,
+    names: &[&str],
+    read: fn(&NcFile, &str) -> Result<Vec<T>>,
+) -> Result<Vec<(String, Vec<T>)>> {
     names
         .iter()
-        .filter_map(|name| {
-            read_netcdf_1d_f64(file, name)
-                .ok()
-                .map(|values| ((*name).to_string(), values))
+        .filter(|name| {
+            file.variable(name)
+                .is_ok_and(|variable| variable.ndim() == 1)
         })
-        .collect()
-}
-
-fn read_optional_netcdf_int_series(file: &NcFile, names: &[&str]) -> Vec<(String, Vec<i64>)> {
-    names
-        .iter()
-        .filter_map(|name| {
-            read_netcdf_1d_i64(file, name)
-                .ok()
-                .map(|values| ((*name).to_string(), values))
-        })
+        .map(|name| Ok(((*name).to_string(), read(file, name)?)))
         .collect()
 }
 
@@ -1366,8 +1372,13 @@ fn read_arm_surfspecalb_hdf5_records(
     for sample_index in 0..sample_count {
         let start = sample_index * band_count;
         let end = start + band_count;
-        let row = values[start..end].to_vec();
-        if row.iter().all(|value| is_missing_arm_value(*value)) {
+        let mut row = values[start..end].to_vec();
+        for value in &mut row {
+            if is_missing_arm_value(*value) {
+                *value = f64::NAN;
+            }
+        }
+        if row.iter().all(|value| value.is_nan()) {
             continue;
         }
         let qc_row = if qc_values.len() == values.len() {
@@ -1408,6 +1419,9 @@ fn read_arm_surfspecalb_hdf5_records(
         }
 
         let mut quality_flags = Vec::new();
+        if row.iter().any(|value| value.is_nan()) {
+            quality_flags.push("missing_values".into());
+        }
         if metadata
             .get("qc_surface_albedo")
             .and_then(Value::as_array)
@@ -1476,7 +1490,7 @@ fn filtered_hdf5_global_attributes(file: &Hdf5File, names: &[&str]) -> BTreeMap<
         .collect()
 }
 
-fn read_netcdf_1d_f64(file: &NcFile, name: &str) -> Result<Vec<f64>> {
+fn netcdf_1d_variable<'a>(file: &'a NcFile, name: &str) -> Result<&'a NcVariable> {
     let variable = file
         .variable(name)
         .map_err(|error| Error::InvalidRecord(format!("NetCDF variable {name} error: {error}")))?;
@@ -1485,22 +1499,28 @@ fn read_netcdf_1d_f64(file: &NcFile, name: &str) -> Result<Vec<f64>> {
             "NetCDF variable {name} is not 1-D"
         )));
     }
-    read_f64_vec(file, name)
+    Ok(variable)
+}
+
+fn read_netcdf_1d_f64(file: &NcFile, name: &str) -> Result<Vec<f64>> {
+    read_f64_vec(file, netcdf_1d_variable(file, name)?, ValidRange::Mask)
 }
 
 fn read_netcdf_1d_i64(file: &NcFile, name: &str) -> Result<Vec<i64>> {
     read_netcdf_1d_f64(file, name)?
         .into_iter()
-        .map(|value| {
-            if value.is_finite() {
-                Ok(value as i64)
-            } else {
-                Err(Error::InvalidRecord(format!(
-                    "NetCDF variable {name} contains non-finite integer metadata"
-                )))
-            }
-        })
+        .map(|value| integer_metadata(value, name))
         .collect()
+}
+
+fn integer_metadata(value: f64, name: &str) -> Result<i64> {
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value < -(i64::MIN as f64) {
+        Ok(value as i64)
+    } else {
+        Err(Error::InvalidRecord(format!(
+            "NetCDF variable {name} contains invalid integer metadata"
+        )))
+    }
 }
 
 fn netcdf_attribute_map(attributes: &[NcAttribute]) -> BTreeMap<String, Value> {
@@ -1608,49 +1628,100 @@ fn read_netcdf_records(
         Error::InvalidRecord("NetCDF wavelength dimension is too large".to_string())
     })?;
 
-    let (axis_name, axis_var) = find_axis_variable(file, band_count)?;
-    let axis = read_f64_vec(file, axis_name)?;
+    let dimensions = spectra_var.dimensions();
+    // For plain HDF5 the NetCDF backend can synthesise variable dimensions
+    // from lengths alone. Require both dimensions in the file's declaration.
+    let declared = file
+        .dimensions()
+        .map_err(|error| Error::InvalidRecord(format!("NetCDF dimension error: {error}")))?;
+    if dimensions[0] == dimensions[1] || !dimensions.iter().all(|dim| declared.contains(dim)) {
+        return Err(Error::InvalidRecord(
+            "NetCDF spectra require distinct declared sample and band dimensions".to_string(),
+        ));
+    }
+    let axis_var = find_axis_variable(file, &dimensions[1])?;
+    let axis = read_f64_vec(file, axis_var, ValidRange::Mask)?;
     if axis.len() != band_count {
         return Err(Error::InvalidRecord(
             "NetCDF axis length does not match spectra bands".to_string(),
         ));
     }
-    let spectra = read_f64_vec(file, "spectra")?;
-    if spectra.len() != sample_count * band_count {
+    let spectra = read_f64_vec(file, spectra_var, ValidRange::Mask)?;
+    if sample_count.checked_mul(band_count) != Some(spectra.len()) {
         return Err(Error::InvalidRecord(
             "NetCDF spectra payload length does not match dimensions".to_string(),
         ));
     }
 
-    let target_columns = target_columns(file, sample_count, axis_name)?;
+    let mut warnings = Vec::new();
+    let columns = sample_columns(file, spectra_var, &mut warnings)?;
+    let axis_unit = attr_string(axis_var, "units");
+    let axis_kind = axis_kind_from_label(axis_var.name(), axis_unit.as_deref());
+    let signal_unit = attr_string(spectra_var, "units");
+    let signal_type = ["signal_type", "standard_name", "long_name", "units"]
+        .iter()
+        .filter_map(|key| attr_string(spectra_var, key))
+        .map(|label| {
+            // "Fourier transform" and "samples" describe the acquisition, but
+            // the shared labels would read transmittance and raw counts.
+            let label = label.to_ascii_lowercase();
+            signal_type_from_label(&label.replace("transform", "").replace("sample", ""))
+        })
+        .find(|kind| *kind != SignalType::Unknown)
+        .unwrap_or(SignalType::Unknown);
+    let signal_name = if signal_type == SignalType::Unknown {
+        "spectra".to_string()
+    } else {
+        // Use the canonical snake_case spelling shared with the bindings.
+        json!(signal_type)
+            .as_str()
+            .expect("signal type name")
+            .to_string()
+    };
+    let base_metadata = base_metadata(file, spectra_var);
     let mut records = Vec::with_capacity(sample_count);
     for sample_index in 0..sample_count {
         let start = sample_index * band_count;
         let end = start + band_count;
-        let mut metadata = base_metadata(file, spectra_var);
+        let mut metadata = base_metadata.clone();
         metadata.insert("sample_index".to_string(), json!(sample_index));
         let mut targets = BTreeMap::new();
-        for (name, values) in &target_columns {
-            targets.insert(name.clone(), json!(values[sample_index]));
+        let mut auxiliary = BTreeMap::new();
+        let mut missing = spectra[start..end].iter().any(|value| value.is_nan());
+        for column in &columns {
+            let value = column.values[sample_index];
+            if column.target {
+                missing |= value.is_nan();
+                targets.insert(column.name.clone(), json_f64(value));
+            } else {
+                auxiliary.insert(column.name.clone(), json_f64(value));
+            }
         }
-        records.push(single_signal_record(
+        if !auxiliary.is_empty() {
+            metadata.insert("sample_variables".into(), json!(auxiliary));
+        }
+        let mut record = single_signal_record(
             "netcdf-nirs",
             reader,
             source.clone(),
             SingleSignalSpec {
                 axis_values: axis.clone(),
-                axis_unit: attr_string(axis_var, "units").unwrap_or_else(|| "index".to_string()),
-                axis_kind: AxisKind::Wavelength,
+                axis_unit: axis_unit.clone().unwrap_or_else(|| "index".to_string()),
+                axis_kind: axis_kind.clone(),
                 values: spectra[start..end].to_vec(),
-                signal_name: "absorbance".to_string(),
-                signal_type: SignalType::Absorbance,
-                signal_unit: attr_string(spectra_var, "units"),
-                role: "absorbance".to_string(),
+                signal_name: signal_name.clone(),
+                signal_type: signal_type.clone(),
+                signal_unit: signal_unit.clone(),
+                role: signal_name.clone(),
             },
             targets,
             metadata,
-            Vec::new(),
-        )?);
+            warnings.clone(),
+        )?;
+        if missing {
+            record.quality_flags.push("missing_values".into());
+        }
+        records.push(record);
     }
     Ok(records)
 }
@@ -1674,21 +1745,34 @@ fn read_arm_mfrsr_records(
     let axis_values = arm_mfrsr_axis_values(file)?;
     let filter_fwhm = arm_mfrsr_filter_fwhm(file);
     let qc_sidecar = load_arm_mfrsr_qc_sidecar(name, sidecars)?;
-    let metadata_floats = read_optional_netcdf_float_series(file, ARM_MFRSR_METADATA_FLOATS)
-        .into_iter()
-        .filter(|(_, values)| values.len() == sample_count)
-        .collect::<Vec<_>>();
+    let time = file
+        .variable("time")
+        .map_err(|error| Error::InvalidRecord(format!("ARM MFRSR time variable error: {error}")))?;
+    let time_units = attr_string(time, "units");
+    let epoch = time_units.as_deref().and_then(parse_time_units_epoch);
+    let invalid_time_units = time.attribute("units").is_some() && epoch.is_none();
+    let metadata_floats =
+        read_optional_netcdf_series(file, ARM_MFRSR_METADATA_FLOATS, read_netcdf_1d_f64)?
+            .into_iter()
+            .filter(|(_, values)| values.len() == sample_count)
+            .collect::<Vec<_>>();
     let global_attributes = filtered_netcdf_global_attributes(file, ARM_MFRSR_GLOBAL_ATTRIBUTES);
     let signal_groups = ARM_MFRSR_SIGNALS
         .iter()
         .map(|(prefix, name, signal_type, unit)| {
+            let qc_values = read_arm_mfrsr_qc_matrix(file, prefix, sample_count)?;
+            let range = if qc_values.is_some() {
+                ValidRange::ReportedByArmQc
+            } else {
+                ValidRange::Mask
+            };
             Ok(ArmMfrsrSignalGroup {
                 name: (*name).to_string(),
                 prefix: (*prefix).to_string(),
                 signal_type: signal_type.clone(),
                 unit: (*unit).to_string(),
-                values: read_arm_mfrsr_filter_matrix(file, prefix, sample_count)?,
-                qc_values: read_arm_mfrsr_qc_matrix(file, prefix, sample_count),
+                values: read_arm_mfrsr_filter_matrix(file, prefix, sample_count, range)?,
+                qc_values,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1714,11 +1798,7 @@ fn read_arm_mfrsr_records(
         if !filter_fwhm.is_empty() {
             metadata.insert("filter_fwhm_nm".to_string(), json!(filter_fwhm.clone()));
         }
-        if let Some(units) = file
-            .variable("time")
-            .ok()
-            .and_then(|variable| attr_string(variable, "units"))
-        {
+        if let Some(units) = &time_units {
             metadata.insert("time_units".to_string(), json!(units));
         }
         for (name, values) in &metadata_floats {
@@ -1749,7 +1829,10 @@ fn read_arm_mfrsr_records(
                     .iter()
                     .map(|values| values[sample_index])
                     .collect::<Vec<_>>();
-                if qc_row.iter().any(|value| *value != 0) {
+                if qc_row.iter().any(Option::is_none) {
+                    quality_flags.push(format!("{}_qc_missing", group.name));
+                }
+                if qc_row.iter().flatten().any(|value| *value != 0) {
                     quality_flags.push(format!("{}_qc_nonzero", group.name));
                 }
                 metadata.insert(format!("qc_{}", group.name), json!(qc_row));
@@ -1759,12 +1842,14 @@ fn read_arm_mfrsr_records(
                 json!(group.prefix.clone()),
             );
         }
-        if let Some(sidecar) = &qc_sidecar {
+        if signals
+            .values()
+            .any(|signal| signal.values.iter().any(|value| value.is_nan()))
+        {
+            quality_flags.push("missing_values".into());
+        }
+        if let Some(sidecar) = qc_sidecar.as_ref().filter(|_| !invalid_time_units) {
             if let Some(time_seconds) = metadata.get("time").and_then(Value::as_f64) {
-                let epoch = metadata
-                    .get("time_units")
-                    .and_then(Value::as_str)
-                    .and_then(parse_time_units_epoch);
                 let matching_rules = sidecar
                     .rules
                     .iter()
@@ -1788,6 +1873,11 @@ fn read_arm_mfrsr_records(
         let mut warnings = vec!["arm_mfrsr_netcdf_experimental".to_string()];
         if qc_sidecar.is_some() {
             warnings.push("arm_mfrsr_qc_sidecar_loaded".to_string());
+            if invalid_time_units {
+                warnings.push("arm_mfrsr_qc_skipped_invalid_time_units".into());
+            } else if epoch.is_none() {
+                warnings.push("arm_mfrsr_qc_assumed_seconds_since_midnight".into());
+            }
         }
         let mut provenance = provenance("arm-mfrsr-netcdf", reader, source.clone(), warnings);
         if let Some(sidecar) = &qc_sidecar {
@@ -1807,13 +1897,15 @@ fn read_arm_mfrsr_records(
     Ok(records)
 }
 
+type ArmMfrsrQcMatrix = Vec<Vec<Option<i64>>>;
+
 struct ArmMfrsrSignalGroup {
     name: String,
     prefix: String,
     signal_type: SignalType,
     unit: String,
     values: Vec<Vec<f64>>,
-    qc_values: Option<Vec<Vec<i64>>>,
+    qc_values: Option<ArmMfrsrQcMatrix>,
 }
 
 #[derive(Clone, Debug)]
@@ -1836,11 +1928,8 @@ struct ArmMfrsrQcRule {
 }
 
 impl ArmMfrsrQcRule {
-    /// Match the rule against the per-sample `time` value, given the
-    /// file's CF `time:units` epoch + scale (e.g. `(1617000000.0, 1.0)`
-    /// for "seconds since 2021-03-29 00:00:00"). When the units cannot
-    /// be parsed, falls back to the legacy seconds-within-day
-    /// comparison — at least the b1 fixtures keep matching.
+    /// Match in absolute UTC time. Only files without a units attribute
+    /// retain the ARM b1 seconds-since-midnight convention.
     fn matches(&self, sample_time: f64, epoch: Option<(f64, f64)>) -> bool {
         match epoch {
             Some((epoch_seconds, scale)) => {
@@ -1854,7 +1943,11 @@ impl ArmMfrsrQcRule {
                 let day_seconds = 86_400.0;
                 let start_day = self.start_epoch_seconds.rem_euclid(day_seconds);
                 let end_day = self.end_epoch_seconds.rem_euclid(day_seconds);
-                sample_time >= start_day && sample_time <= end_day
+                if start_day <= end_day {
+                    sample_time >= start_day && sample_time <= end_day
+                } else {
+                    sample_time >= start_day || sample_time <= end_day
+                }
             }
         }
     }
@@ -2047,13 +2140,9 @@ fn parse_qc_absolute_seconds(value: &str) -> Result<f64> {
     Ok(parsed.and_utc().timestamp() as f64)
 }
 
-/// Parse a NetCDF CF `units` string of the form
-/// `<unit> since <YYYY-MM-DD HH:MM:SS>` to the epoch's absolute Unix
-/// seconds and the per-step seconds factor. Returns `None` when the
-/// units string is malformed or uses an unsupported unit (anything
-/// other than seconds for now).
+/// Parse an ARM CF epoch and the number of seconds per time step.
 fn parse_time_units_epoch(units: &str) -> Option<(f64, f64)> {
-    use chrono::NaiveDateTime;
+    use chrono::{NaiveDate, NaiveDateTime};
     let (unit, since) = units.split_once(" since ")?;
     let unit = unit.trim().to_ascii_lowercase();
     let scale = match unit.as_str() {
@@ -2064,19 +2153,33 @@ fn parse_time_units_epoch(units: &str) -> Option<(f64, f64)> {
         _ => return None,
     };
     let since = since.trim();
-    let candidates = [
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%d",
-    ];
-    for fmt in &candidates {
-        if let Ok(dt) = NaiveDateTime::parse_from_str(since, fmt) {
-            return Some((dt.and_utc().timestamp() as f64, scale));
+    // ARM uses an unsigned one-digit UTC offset ("0:00"). Also accept
+    // signed hour:minute offsets and the ISO UTC designator.
+    let (datetime, offset) = match since.rsplit_once(' ') {
+        Some((datetime, "UTC")) => (datetime, 0),
+        Some((datetime, zone)) if datetime.contains(':') || zone.starts_with(['+', '-']) => {
+            let (hours, minutes) = zone.trim_start_matches(['+', '-']).split_once(':')?;
+            let hours = hours.parse::<u32>().ok()?;
+            let minutes = minutes.parse::<u32>().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            (datetime, sign * (hours * 3600 + minutes * 60) as i32)
         }
-    }
-    None
+        _ => (since.strip_suffix('Z').unwrap_or(since), 0),
+    };
+    let datetime = datetime.trim().replace('T', " ");
+    let epoch = NaiveDateTime::parse_from_str(&datetime, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(&datetime, "%Y-%m-%d %H:%M"))
+        .or_else(|_| NaiveDate::parse_from_str(&datetime, "%Y-%m-%d").map(|d| d.into()))
+        .ok()?
+        .and_utc();
+    Some((
+        epoch.timestamp() as f64 + f64::from(epoch.timestamp_subsec_nanos()) / 1e9
+            - f64::from(offset),
+        scale,
+    ))
 }
 
 fn normalize_qc_token(value: &str) -> String {
@@ -2139,11 +2242,13 @@ fn read_arm_mfrsr_filter_matrix(
     file: &NcFile,
     prefix: &str,
     sample_count: usize,
+    range: ValidRange,
 ) -> Result<Vec<Vec<f64>>> {
     let mut channels = Vec::with_capacity(ARM_MFRSR_FILTER_COUNT);
     for filter in 1..=ARM_MFRSR_FILTER_COUNT {
         let variable_name = format!("{prefix}_filter{filter}");
-        let values = read_netcdf_1d_f64(file, &variable_name)?;
+        let variable = netcdf_1d_variable(file, &variable_name)?;
+        let values = read_f64_vec(file, variable, range)?;
         if values.len() != sample_count {
             return Err(Error::InvalidRecord(format!(
                 "ARM MFRSR variable {variable_name} length does not match time"
@@ -2158,17 +2263,33 @@ fn read_arm_mfrsr_qc_matrix(
     file: &NcFile,
     prefix: &str,
     sample_count: usize,
-) -> Option<Vec<Vec<i64>>> {
+) -> Result<Option<ArmMfrsrQcMatrix>> {
     let mut channels = Vec::with_capacity(ARM_MFRSR_FILTER_COUNT);
     for filter in 1..=ARM_MFRSR_FILTER_COUNT {
-        let variable_name = format!("qc_{prefix}_filter{filter}");
-        let values = read_netcdf_1d_i64(file, &variable_name).ok()?;
-        if values.len() != sample_count {
-            return None;
+        let name = format!("qc_{prefix}_filter{filter}");
+        if file.variable(&name).is_err() {
+            return Ok(None);
         }
-        channels.push(values);
+        let values = read_netcdf_1d_f64(file, &name)?;
+        if values.len() != sample_count {
+            return Err(Error::InvalidRecord(format!(
+                "ARM MFRSR variable {name} length does not match time"
+            )));
+        }
+        channels.push(
+            values
+                .into_iter()
+                .map(|value| {
+                    if value.is_nan() {
+                        Ok(None)
+                    } else {
+                        integer_metadata(value, &name).map(Some)
+                    }
+                })
+                .collect::<Result<_>>()?,
+        );
     }
-    Some(channels)
+    Ok(Some(channels))
 }
 
 fn filtered_netcdf_global_attributes(file: &NcFile, names: &[&str]) -> BTreeMap<String, Value> {
@@ -2222,49 +2343,112 @@ fn hdf5_andi_ms_markers(file: &Hdf5File) -> Vec<&'static str> {
         .collect()
 }
 
-fn find_axis_variable(file: &NcFile, band_count: usize) -> Result<(&str, &NcVariable)> {
-    for name in ["wavelengths", "wavelength", "wavelength_nm", "x"] {
+fn find_axis_variable<'a>(file: &'a NcFile, bands: &NcDimension) -> Result<&'a NcVariable> {
+    for name in [
+        "wavelengths",
+        "wavelength",
+        "wavelength_nm",
+        "wavenumbers",
+        "wavenumber",
+        "x",
+    ] {
         if let Ok(variable) = file.variable(name) {
-            let element_count = variable.num_elements().map_err(|error| {
-                Error::InvalidRecord(format!("NetCDF axis dimension error: {error}"))
-            })?;
-            if variable.ndim() == 1 && element_count == band_count as u64 {
-                return Ok((variable.name(), variable));
+            if variable.dimensions() == std::slice::from_ref(bands) {
+                return Ok(variable);
             }
         }
     }
     Err(Error::InvalidRecord(
-        "NetCDF contains no 1-D wavelength axis matching spectra bands".to_string(),
+        "NetCDF contains no 1-D spectral axis on the spectra band dimension".to_string(),
     ))
 }
 
-fn target_columns(
+struct SampleColumn {
+    name: String,
+    values: Vec<f64>,
+    target: bool,
+}
+
+fn sample_columns(
     file: &NcFile,
-    sample_count: usize,
-    axis_name: &str,
-) -> Result<Vec<(String, Vec<f64>)>> {
-    let mut targets = Vec::new();
-    for variable in file
+    spectra: &NcVariable,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<SampleColumn>> {
+    let variables = file
         .variables()
-        .map_err(|error| Error::InvalidRecord(format!("NetCDF metadata error: {error}")))?
-    {
-        let element_count = variable.num_elements().map_err(|error| {
-            Error::InvalidRecord(format!("NetCDF target dimension error: {error}"))
-        })?;
-        if matches!(
-            variable.name(),
-            "spectra" | "wavelengths" | "wavelength" | "x"
-        ) || variable.name() == axis_name
-            || variable.ndim() != 1
-            || element_count != sample_count as u64
+        .map_err(|error| Error::InvalidRecord(format!("NetCDF metadata error: {error}")))?;
+    let auxiliary = variables
+        .iter()
+        .flat_map(|variable| {
+            ["coordinates", "ancillary_variables", "bounds"]
+                .into_iter()
+                .filter_map(move |key| attr_string(variable, key))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut inferred = Vec::new();
+    let mut columns = Vec::new();
+    for variable in variables {
+        if variable.dimensions() != &spectra.dimensions()[..1]
+            || !variable.dtype().is_primitive()
+            || matches!(variable.dtype(), NcType::Char | NcType::String)
         {
             continue;
         }
-        if let Ok(values) = read_f64_vec(file, variable.name()) {
-            targets.push((variable.name().to_string(), values));
+        let name = variable.name();
+        let role = attr_string(variable, "role");
+        let target = if let Some(role) = role {
+            matches!(
+                role.trim().to_ascii_lowercase().as_str(),
+                "target" | "response"
+            )
+        } else if variable.is_coordinate_variable()
+            || auxiliary.split_whitespace().any(|key| key == name)
+            || [
+                "axis",
+                "cf_role",
+                "flag_values",
+                "flag_masks",
+                "flag_meanings",
+            ]
+            .iter()
+            .any(|key| variable.attribute(key).is_some())
+            || matches!(
+                attr_string(variable, "standard_name").as_deref(),
+                Some("latitude" | "longitude" | "time" | "altitude" | "height")
+            )
+            // CF also identifies time and horizontal coordinates by units alone.
+            || attr_string(variable, "units").is_some_and(|units| {
+                units.contains(" since ")
+                    || matches!(units.as_str(), "degrees_north" | "degrees_east")
+            })
+        {
+            false
+        } else {
+            // The documented generic NIRS profile infers responses from sample
+            // vectors. Keep that convention visible when no role was declared.
+            inferred.push(name);
+            true
+        };
+        let values = read_f64_vec(file, variable, ValidRange::Mask)?;
+        if values.len() as u64 != spectra.dimensions()[0].size {
+            return Err(Error::InvalidRecord(format!(
+                "NetCDF variable {name} length does not match the sample dimension"
+            )));
         }
+        columns.push(SampleColumn {
+            name: name.into(),
+            values,
+            target,
+        });
     }
-    Ok(targets)
+    if !inferred.is_empty() {
+        warnings.push(format!(
+            "netcdf_inferred_sample_targets: {}",
+            inferred.join(", ")
+        ));
+    }
+    Ok(columns)
 }
 
 fn count_andi_ms_markers_in_head(head: &[u8]) -> usize {
@@ -2301,11 +2485,122 @@ fn base_metadata(file: &NcFile, spectra_var: &NcVariable) -> BTreeMap<String, Va
     metadata
 }
 
-fn read_f64_vec(file: &NcFile, name: &str) -> Result<Vec<f64>> {
-    let array = file
-        .read_variable_as_f64(name)
-        .map_err(|error| Error::InvalidRecord(format!("NetCDF read error for {name}: {error}")))?;
-    Ok(array.iter().copied().collect())
+#[derive(Clone, Copy)]
+enum ValidRange {
+    Mask,
+    ReportedByArmQc,
+}
+
+/// Decode CF attributes in the stored domain. The vendor's convenience read
+/// casts wide integers before masking and uses only the first missing code.
+fn read_f64_vec(file: &NcFile, variable: &NcVariable, range: ValidRange) -> Result<Vec<f64>> {
+    let name = variable.name();
+    let read_error = |error| Error::InvalidRecord(format!("NetCDF read error for {name}: {error}"));
+    let mut mask = MaskParams::from_variable(variable);
+    // MFRSR b1 records out-of-range observations with companion QC bits.
+    // Preserve those measurements, while still masking explicit missing codes.
+    if let (ValidRange::ReportedByArmQc, Some(params)) = (range, &mut mask) {
+        params.valid_min = None;
+        params.valid_max = None;
+    }
+    let unpack = UnpackParams::from_variable(variable);
+    let mut extra_missing = Vec::new();
+    let mut wide_missing = Vec::new();
+    for key in [
+        "_FillValue",
+        "missing_value",
+        "valid_range",
+        "valid_min",
+        "valid_max",
+        "scale_factor",
+        "add_offset",
+    ] {
+        let Some(attribute) = variable.attribute(key) else {
+            continue;
+        };
+        let invalid = || Error::InvalidRecord(format!("NetCDF variable {name} has invalid {key}"));
+        let values = attribute.value.as_f64_vec().ok_or_else(invalid)?;
+        match key {
+            "missing_value" if !values.is_empty() => {}
+            "valid_range" if values.len() == 2 && values[0] <= values[1] => {}
+            "valid_range" => return Err(invalid()),
+            _ if values.len() != 1 => return Err(invalid()),
+            _ => {}
+        }
+        let sentinel = matches!(key, "_FillValue" | "missing_value");
+        if !sentinel && !values.iter().all(|v| v.is_finite()) {
+            return Err(invalid());
+        }
+        // Python writers often store a double code for a float variable. The
+        // data hold that code rounded to f32, so compare the rounded value too.
+        if sentinel && matches!(variable.dtype(), NcType::Float) {
+            extra_missing.extend(values.iter().map(|&v| f64::from(v as f32)));
+        }
+        // A wide sentinel may itself round to a different *valid* integer.
+        // Match it exactly before conversion and remove the lossy f64 mask.
+        if sentinel && matches!(variable.dtype(), NcType::Int64 | NcType::UInt64) {
+            match &attribute.value {
+                NcAttrValue::Int64s(v) => wide_missing.extend(v.iter().copied().map(i128::from)),
+                NcAttrValue::UInt64s(v) => wide_missing.extend(v.iter().copied().map(i128::from)),
+                _ => {
+                    extra_missing.extend_from_slice(&values[1..]);
+                    continue;
+                }
+            }
+            if let Some(params) = &mut mask {
+                if key == "_FillValue" {
+                    params.fill_value = None;
+                } else {
+                    params.missing_value = None;
+                }
+            }
+            continue;
+        }
+        match &attribute.value {
+            NcAttrValue::Int64s(v) => v.iter().try_for_each(|&x| x.into_f64().map(drop))?,
+            NcAttrValue::UInt64s(v) => v.iter().try_for_each(|&x| x.into_f64().map(drop))?,
+            _ => {}
+        }
+        if key == "missing_value" {
+            extra_missing.extend_from_slice(&values[1..]);
+        }
+    }
+
+    macro_rules! read_wide {
+        ($ty:ty) => {{
+            let raw = file.read_variable::<$ty>(name).map_err(read_error)?;
+            let mut array = raw.mapv(|_| 0.0);
+            for (&value, output) in raw.iter().zip(array.iter_mut()) {
+                *output = if wide_missing.contains(&i128::from(value)) {
+                    f64::NAN
+                } else {
+                    value.into_f64()?
+                };
+            }
+            array
+        }};
+    }
+    let mut array = match variable.dtype() {
+        NcType::Int64 => read_wide!(i64),
+        NcType::UInt64 => read_wide!(u64),
+        _ => file.read_variable_as_f64(name).map_err(read_error)?,
+    };
+    if let Some(mask) = mask {
+        mask.apply(&mut array);
+    }
+    if !extra_missing.is_empty() {
+        array.mapv_inplace(|v| {
+            if extra_missing.contains(&v) {
+                f64::NAN
+            } else {
+                v
+            }
+        });
+    }
+    if let Some(unpack) = unpack {
+        unpack.apply(&mut array);
+    }
+    Ok(array.into_iter().collect())
 }
 
 fn attr_string(variable: &NcVariable, name: &str) -> Option<String> {
@@ -2318,6 +2613,16 @@ fn attr_value(attribute: &NcAttribute) -> Option<Value> {
     match &attribute.value {
         NcAttrValue::Chars(value) => Some(json!(value)),
         NcAttrValue::Strings(values) => Some(json!(values)),
+        NcAttrValue::Int64s(values) => Some(if values.len() == 1 {
+            json!(values[0])
+        } else {
+            json!(values)
+        }),
+        NcAttrValue::UInt64s(values) => Some(if values.len() == 1 {
+            json!(values[0])
+        } else {
+            json!(values)
+        }),
         other => other.as_f64_vec().map(|values| {
             if values.len() == 1 {
                 json!(values[0])

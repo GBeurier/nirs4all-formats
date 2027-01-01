@@ -53,7 +53,11 @@ The axis is read from the numeric suffix of each band/channel column name.
 - SCiO native mobile-app / project containers are not decoded.
 - The plain `band*` export does not declare whether values are absorbance,
   reflectance or another processed spectrum, so its signal type stays `Unknown`.
-- CSV parsing assumes comma-separated exports without quoted embedded commas.
+- Quoted fields may contain commas and doubled double quotes within one
+  physical line. Extra fields are refused. Missing or non-numeric channels
+  become `NaN` in place with the `missing_spectral_values` quality flag.
+  Rows with no numeric signal in any channel group are omitted with a
+  warning on all retained records. Later rows keep their original indices.
 - The axis-first SCiO calibration plate is handled by the generic row-table
   reader by design, because it is an axis-first table rather than a SCiO grouped
   export.

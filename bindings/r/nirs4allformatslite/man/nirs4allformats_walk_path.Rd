@@ -35,9 +35,9 @@ a \code{format}.
 }
 \description{
 Recursively visits a directory (or a single file) and reports the detection
-outcome for each visited file: whether it parsed, errored, or is unsupported,
-together with its detected format. Only sniffing and walking happen here; no
-file is fully decoded.
+outcome for each visited file. Recognized files are decoded and parsed
+entries include the reader's format and a record list on the native path
+or a record count on the CLI path.
 
 The walk runs in Rust. The native extendr library is used when present;
 otherwise the \code{nirs4all-formats scan --json} CLI command is invoked and its

@@ -3,11 +3,11 @@
 #' @title Read a spectroscopy file into normalized records
 #' @description
 #' Decodes a single file through the Rust `nirs4all-formats` registry and returns the
-#' normalized records exactly as the core emits them, as nested R lists. Format
-#' detection is content-based: the file is sniffed and dispatched to the
-#' highest-confidence reader. No reshaping, alignment or column-building is done
-#' here -- this is the faithful, lossless view of the Rust `SpectralRecord`
-#' model. For a flat spectral matrix use [nirs4allformats_open_dataset()].
+#' normalized records as nested R lists. Format detection is content-based.
+#' The file is sniffed and dispatched to the
+#' highest-confidence reader. Signed 64-bit JSON integers with magnitude above
+#' 2^53 are returned as decimal strings. Unsigned values above 2^63 - 1 may
+#' round. For a flat spectral matrix use [nirs4allformats_open_dataset()].
 #'
 #' Parser logic lives only in Rust; this function never parses bytes itself. It
 #' dispatches through the native extendr library when available and otherwise
@@ -55,7 +55,7 @@ nirs4allformats_open_records <- function(path, rows = NULL, cols = NULL,
                                          pixels = NULL, single_record = FALSE) {
   options <- nirs4allformats_read_options(rows, cols, pixels, single_record)
   payload <- nirs4allformats_run_reader(path, options)
-  records <- jsonlite::fromJSON(payload, simplifyVector = FALSE)
+  records <- jsonlite::fromJSON(payload, simplifyVector = FALSE, bigint_as_char = TRUE)
   if (!is.list(records)) {
     stop("Rust reader returned a non-list JSON payload", call. = FALSE)
   }
@@ -478,7 +478,7 @@ nirs4allformats_export_targets <- function() {
 #'
 #' @param path Character scalar. Input file.
 #' @param target Character scalar listed by [nirs4allformats_export_targets()].
-#' @param out_dir Character scalar. Existing output directory.
+#' @param out_dir Character scalar. Output directory, created if missing.
 #' @param signal Optional signal name; every signal is written by default.
 #' @param base_name Stem of the produced file names; defaults to the input stem.
 #' @param extension Optional file extension override, without the dot.
@@ -596,7 +596,7 @@ nirs4allformats_open_bytes <- function(name, bytes, rows = NULL, cols = NULL,
     "nirs4allformats_native_read_bytes", as.character(name), bytes,
     nirs4allformats_read_options_json(options)
   )
-  jsonlite::fromJSON(payload, simplifyVector = FALSE)
+  jsonlite::fromJSON(payload, simplifyVector = FALSE, bigint_as_char = TRUE)
 }
 
 #' Decode in-memory bytes plus sidecar files (native only)
@@ -667,7 +667,7 @@ nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list(),
     "nirs4allformats_native_read_with_sidecars", as.character(name), bytes, sidecars,
     nirs4allformats_read_options_json(options)
   )
-  jsonlite::fromJSON(payload, simplifyVector = FALSE)
+  jsonlite::fromJSON(payload, simplifyVector = FALSE, bigint_as_char = TRUE)
 }
 
 #' Recursively scan a directory or file
@@ -675,9 +675,9 @@ nirs4allformats_open_with_sidecars <- function(name, bytes, sidecars = list(),
 #' @title Walk a directory and report per-file outcomes
 #' @description
 #' Recursively visits a directory (or a single file) and reports the detection
-#' outcome for each visited file: whether it parsed, errored, or is unsupported,
-#' together with its detected format. Only sniffing and walking happen here; no
-#' file is fully decoded.
+#' outcome for each visited file. Recognized files are decoded and parsed
+#' entries include the reader's format and a record list on the native path
+#' or a record count on the CLI path.
 #'
 #' The walk runs in Rust. The native extendr library is used when present;
 #' otherwise the `nirs4all-formats scan --json` CLI command is invoked and its
@@ -726,7 +726,7 @@ nirs4allformats_walk_path <- function(path,
     isTRUE(include_unsupported)
   )
   if (!is.null(payload)) {
-    return(jsonlite::fromJSON(payload, simplifyVector = FALSE))
+    return(jsonlite::fromJSON(payload, simplifyVector = FALSE, bigint_as_char = TRUE))
   }
   args <- c("scan", resolved)
   if (!is.null(max_depth)) {

@@ -90,8 +90,8 @@ public static class Nirs4allFormats
     }
 
     /// <summary>
-    /// Read <paramref name="inputPath"/> and save its export into the existing directory
-    /// <paramref name="outputDirectory"/>. Existing files are kept, and nothing is written,
+    /// Read <paramref name="inputPath"/> and save its export, creating
+    /// <paramref name="outputDirectory"/> if needed. Existing files are kept, and nothing is written,
     /// unless <see cref="WriteOptions.Overwrite"/> is set.
     /// </summary>
     public static ConvertResult Convert(string inputPath, string target, string outputDirectory, WriteOptions? options = null)

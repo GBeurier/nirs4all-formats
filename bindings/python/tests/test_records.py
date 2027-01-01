@@ -123,6 +123,61 @@ def test_to_polars_matches_pandas_columns() -> None:
     assert pldf["coord_y"].to_list() == [10.0, 20.0]
 
 
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_wide_table_preserves_sparse_csv_metadata_and_target(tmp_path: Path, backend: str) -> None:
+    library = pytest.importorskip(backend)
+    source = tmp_path / "samples.csv"
+    source.write_text(
+        "sample_id,site,protein,1000,1002\n"
+        "a,,0.4,0.1,0.2\n"
+        "b,field,<0.5,0.3,0.4\n",
+        encoding="utf-8",
+    )
+    records = open_recordset(source)
+    frame = getattr(records, f"to_{backend}")()
+
+    assert list(frame.columns)[-2:] == ["x_1000", "x_1002"]
+    assert frame["sample_id"].to_list() == ["a", "b"]
+    assert frame["site"].to_list()[1] == "field"
+    assert frame["metadata.protein"].to_list()[1] == "<0.5"
+    assert frame["protein"].to_list()[0] == 0.4
+    assert frame["x_1000"].to_list() == [0.1, 0.3]
+    if backend == "pandas":
+        assert library.isna(frame["site"].iloc[0])
+        assert library.isna(frame["metadata.protein"].iloc[0])
+        assert library.isna(frame["protein"].iloc[1])
+    else:
+        assert frame["site"].to_list()[0] is None
+        assert frame["metadata.protein"].to_list()[0] is None
+        assert frame["protein"].to_list()[1] is None
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_wide_table_keeps_identity_and_spectra_when_names_collide(backend: str) -> None:
+    pytest.importorskip(backend)
+    record = _record_2d()
+    record["metadata"].update(
+        {"x_1000": "note", "protein": "<1", "metadata.protein": "kept"},
+    )
+    record["targets"] = {"sample_id": 7.0, "x_900": 3.0, "protein": 0.4}
+    frame = getattr(SpectralRecordSet.from_dicts([record]), f"to_{backend}")()
+
+    # The target is broadcast to both samples of the record.
+    for column, expected in {
+        "sample_id": ["frame_0"] * 2,
+        "target.sample_id": [7.0] * 2,
+        "metadata.x_1000": ["note"] * 2,
+        "target.x_900": [3.0] * 2,
+        "protein": [0.4] * 2,
+        "metadata.protein": ["kept"] * 2,
+        "metadata.protein#1": ["<1"] * 2,
+        "x_900": [0.0, 3.0],
+        "x_1000": [1.0, 4.0],
+    }.items():
+        assert frame[column].to_list() == expected
+    assert list(frame.columns)[-3:] == ["x_900", "x_1000", "x_1100"]
+
+
 def test_wide_tables_keep_every_point_of_a_repeated_wavelength() -> None:
     pytest.importorskip("pandas")
     pytest.importorskip("polars")

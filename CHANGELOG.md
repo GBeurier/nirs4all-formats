@@ -6,6 +6,11 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## [0.8.0] - 2027-01-01
 
+- Decode packed NetCDF values and missing codes before scaling. Check spectral dimensions, retain ARM QC measurements and separate ancillary sample variables from targets.
+- Preserve empty band positions and quoted fields in delimited spectra. Reject ambiguous shapes instead of shifting measurements.
+- Correct axis and signal labels in Excel, ENVI, SPC and HDF5. Report partial HDF5 group coverage and discover HDF5 user blocks during directory walks.
+- Keep sparse record metadata aligned in Python, preserve large signed integers in R and check native dependencies in release builds.
+
 - Report MATLAB numbers by declared class. `read_arrays` now gives logical arrays as booleans, and doubles packed in an integer storage type as floating-point numbers. Keep leading spaces in selected structure fields, and retain MATLAB cell order through coordinate accessors.
 - Resolve the workbook styles relationship. Report direct solid fill evidence separately from absent, patterned and unresolved colours. The RGB visitor now reports solid fills only.
 - Recognize HDF5 user blocks beyond the initial probe and validate the base address before NetCDF decoding.

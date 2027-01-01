@@ -86,7 +86,7 @@ const _STATUS = Dict{Int32,Symbol}(
 
 A nirs4all-formats call failed. `status` is one of `:invalid_argument`, `:io`,
 `:unsupported_format`, `:unsupported_sidecar`, `:invalid_data`, `:unknown_target`,
-`:export_refused` or `:internal`.
+`:export_refused`, `:unsupported_options`, `:ambiguous_format` or `:internal`.
 """
 struct FormatsError <: Exception
     status::Symbol

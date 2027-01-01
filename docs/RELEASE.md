@@ -97,7 +97,7 @@ wheel ships with the full feature set today:
 
 | Platform | Default features | Notes |
 |---|---|---|
-| Linux manylinux2014 x86_64 | `fmt-hdf5`, `fmt-matlab`, `fmt-parquet` | Full coverage. |
+| Linux manylinux2014 x86_64 | `fmt-hdf5`, `fmt-matlab`, `fmt-parquet`, `fmt-openspecy`, `fmt-raster` | Full coverage. |
 | Windows AMD64 | full | Full coverage. |
 | Linux aarch64 | source build | No wheel is produced by the current x86_64 Linux runner. |
 | macOS arm64 | full | Full coverage; `macosx_11_0_arm64`, with liblzma compiled from the bundled xz sources (`LZMA_API_STATIC`). |

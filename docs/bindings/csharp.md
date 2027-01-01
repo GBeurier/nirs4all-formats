@@ -11,7 +11,7 @@ From NuGet.org, once published (the package carries the native library under
 and `win-x64`):
 
 ```bash
-dotnet add package Nirs4all.Formats --version 0.2.20
+dotnet add package Nirs4all.Formats --version 0.8.0
 ```
 
 From source:
@@ -68,7 +68,8 @@ output.Save("exported");                           // refuses to replace files
 var done = Nirs4allFormats.Convert("spectrum.spc", "opus", "exported");
 ```
 
-Writers never resample or convert units; what a target cannot carry is
+`Convert` creates the output directory if it is missing. Writers never resample
+or convert units; what a target cannot carry is
 refused or listed in `Losses` (see [Exports](../EXPORTS.md)). Failures throw
 `FormatsException`, whose `Status` is the [C ABI status](capi.md#errors).
 
