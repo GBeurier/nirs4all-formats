@@ -16,3 +16,5 @@ with h5py.File(Path(__file__).with_name("packed.nc"), "w") as file:
         std = file.create_dataset(f"aot_{band}_std", data=[1.0, 1.0, 1.0, -1.0], dtype="f8")
         std.attrs["valid_min"] = 0.0
         std.attrs["scale_factor"] = 0.0625
+    counts = file.create_dataset("number_obs", data=[5, -999, 4, 3], dtype="i4")
+    counts.attrs["_FillValue"] = -999

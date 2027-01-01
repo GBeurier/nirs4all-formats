@@ -59,7 +59,9 @@ is unsupported. Native unsigned variables need no flag.
 
 Microtops MAN `aot_*` measurements and their `*_std` uncertainty channels
 use the same masking and scaling rules, including for double-precision
-HDF5 storage. Each channel uses its own attributes.
+HDF5 storage. Each channel uses its own attributes. A masked integer
+metadata value such as a missing observation count becomes `null`.
+The corresponding measurement remains available.
 
 ARM MFRSR b1 filter measurements and their QC vectors must use the
 dimension of the `time` variable. The reader rejects vectors on an

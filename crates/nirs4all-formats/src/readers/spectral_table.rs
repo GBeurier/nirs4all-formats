@@ -163,7 +163,7 @@ fn parse_spectral_table_text(text: &str, probe: bool) -> Result<ParsedTable> {
     // A bare corner label between two ordered numeric axes does not say
     // which direction contains the measurements. Keep the probe match so
     // the matrix reader cannot silently take over after a preamble.
-    if !probe && layout.units.is_none() {
+    if !probe && layout.units.is_none() && bare_axis_label(&layout.headers[0]) {
         if let Some(labels) = corner_labels(&layout.headers) {
             if labels.windows(2).all(|pair| pair[0] < pair[1])
                 || labels.windows(2).all(|pair| pair[0] > pair[1])
@@ -666,7 +666,7 @@ fn infer_axis_unit(header: &str, unit_hint: Option<&str>, axis: &[f64]) -> Strin
 
 fn infer_wavelength_unit_from_values(axis: &[f64]) -> String {
     let max_axis = axis.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if max_axis <= 50.0 {
+    if !axis.is_empty() && max_axis <= 50.0 {
         "um".to_string()
     } else {
         "nm".to_string()
@@ -787,7 +787,7 @@ pub(super) fn starts_with_explicit_axis(text: &str) -> bool {
 /// Ignore annotations, targets and trailing separators. Only the numeric
 /// headings can describe a second spectral axis.
 fn corner_labels(headers: &[String]) -> Option<Vec<f64>> {
-    if !bare_axis_label(headers.first()?) {
+    if !explicit_axis_label(&headers.first()?.trim().to_ascii_lowercase()) {
         return None;
     }
     let labels: Vec<_> = headers[1..]
@@ -826,7 +826,20 @@ fn text_id_matrix(text: &str) -> bool {
     })
 }
 
-pub(super) fn bare_axis_label(label: &str) -> bool {
+pub(super) fn matrix_axis(label: &str) -> Option<(String, AxisKind)> {
+    let lower = label.trim().to_ascii_lowercase();
+    if !explicit_axis_label(&lower) {
+        return None;
+    }
+    let unit = match lower.as_str() {
+        "wavelength" | "wavelengths" => "nm".to_string(),
+        _ => infer_axis_unit(&lower, None, &[]),
+    };
+    let kind = infer_axis_kind(&lower, &unit);
+    Some((unit, kind))
+}
+
+fn bare_axis_label(label: &str) -> bool {
     matches!(
         label.trim().to_ascii_lowercase().as_str(),
         "wavelength"

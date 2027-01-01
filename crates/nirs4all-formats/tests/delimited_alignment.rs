@@ -90,6 +90,14 @@ fn numeric_corner_requires_direction_and_accepts_text_samples() {
 
 #[test]
 fn matrix_corners_preserve_targets_units_and_preambles() {
+    let rows = open_bytes(
+        "x.csv",
+        b"Wavelength (nm),350,351,352\nS1,0.1,0.2,0.3\nS2,0.4,0.5,0.6\n",
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].metadata["sample_id"], "S2");
+    assert_eq!(rows[0].signals["signal"].axis.unit, "nm");
     let header = "Wavelength,Protein,350,351,352";
     let ambiguous = format!("{header}\n1,12.1,0.1,0.2,0.3\n2,13.4,0.4,0.5,0.6\n");
     assert!(open_bytes("x.csv", ambiguous.as_bytes())

@@ -6,7 +6,7 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
-use crate::readers::spectral_table::{bare_axis_label, starts_with_explicit_axis};
+use crate::readers::spectral_table::{matrix_axis, starts_with_explicit_axis};
 use crate::readers::util::{
     data_fields, detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
     split_fields, text_lossy_from_bytes, SingleSignalSpec,
@@ -78,19 +78,14 @@ impl Reader for CsvLikeReader {
         let delimiter = detect_delimiter(header_line)?
             .ok_or_else(|| Error::InvalidRecord("no numeric spectral headers found".to_string()))?;
         let headers = split_fields(header_line, Some(delimiter))?;
-        let (axis_unit, axis_kind) = match headers
-            .first()
-            .map(|name| name.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("wavenumber" | "wavenumbers") => ("cm-1", AxisKind::Wavenumber),
-            Some("frequency" | "frequencies" | "x-axis") => {
-                return Err(Error::InvalidRecord(
-                    "matrix corner does not declare a spectral unit".into(),
-                ))
-            }
-            _ => ("nm", AxisKind::Wavelength),
-        };
+        let corner = headers.first().and_then(|label| matrix_axis(label));
+        let sample_corner = corner.is_some();
+        let (axis_unit, axis_kind) = corner.unwrap_or_else(|| ("nm".into(), AxisKind::Wavelength));
+        if axis_unit == "index" {
+            return Err(Error::InvalidRecord(
+                "matrix corner does not declare a spectral unit".into(),
+            ));
+        }
         let mut spectral_indices = Vec::new();
         let mut axis = Vec::new();
         let mut other_columns = Vec::new();
@@ -102,7 +97,7 @@ impl Reader for CsvLikeReader {
                 other_columns.push((
                     index,
                     header,
-                    is_sample_id_header(header) || (index == 0 && bare_axis_label(header)),
+                    is_sample_id_header(header) || (index == 0 && sample_corner),
                 ));
             }
         }
@@ -147,7 +142,7 @@ impl Reader for CsvLikeReader {
                 source.clone(),
                 SingleSignalSpec {
                     axis_values: axis.clone(),
-                    axis_unit: axis_unit.to_string(),
+                    axis_unit: axis_unit.clone(),
                     axis_kind: axis_kind.clone(),
                     values,
                     signal_name: "signal".to_string(),

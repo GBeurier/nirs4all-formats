@@ -510,13 +510,15 @@ fn read_microtops_man_netcdf4_records(
     })
 }
 
+type MicrotopsIntegers = Vec<(String, Vec<Option<i64>>)>;
+
 struct MicrotopsBuildInput<'a> {
     source: SourceFile,
     reader: &'a str,
     channel_values: Vec<Vec<f64>>,
     std_values: Option<Vec<Vec<f64>>>,
     metadata_floats: Vec<(String, Vec<f64>)>,
-    metadata_ints: Vec<(String, Vec<i64>)>,
+    metadata_ints: MicrotopsIntegers,
     axis_values: Vec<f64>,
     global_attributes: BTreeMap<String, Value>,
     time_units: Option<String>,
@@ -1162,12 +1164,15 @@ fn read_optional_hdf5_int_series_with_fallback(
     layout: &Hdf5LayoutFallback,
     names: &[&str],
     layout_fallback_used: &mut bool,
-) -> Vec<(String, Vec<i64>)> {
+) -> MicrotopsIntegers {
     let mut series = Vec::new();
     for name in names {
         if let Ok(read) = read_hdf5_1d_i64_with_layout_fallback(file, layout, name) {
             *layout_fallback_used |= read.layout_fallback_used;
-            series.push(((*name).to_string(), read.values));
+            series.push((
+                (*name).to_string(),
+                read.values.into_iter().map(Some).collect(),
+            ));
         }
     }
     series
@@ -1286,10 +1291,10 @@ fn validate_float_series_lengths(
 }
 
 fn validate_int_series_lengths(
-    series: Vec<(String, Vec<i64>)>,
+    series: MicrotopsIntegers,
     sample_count: usize,
     context: &str,
-) -> Result<Vec<(String, Vec<i64>)>> {
+) -> Result<MicrotopsIntegers> {
     for (name, values) in &series {
         if values.len() != sample_count {
             return Err(Error::InvalidRecord(format!(
@@ -1550,10 +1555,16 @@ fn read_netcdf_1d_f64(file: &NcFile, name: &str) -> Result<Vec<f64>> {
     read_f64_vec(file, netcdf_1d_variable(file, name)?, ValidRange::Mask)
 }
 
-fn read_netcdf_1d_i64(file: &NcFile, name: &str) -> Result<Vec<i64>> {
+fn read_netcdf_1d_i64(file: &NcFile, name: &str) -> Result<Vec<Option<i64>>> {
     read_netcdf_1d_f64(file, name)?
         .into_iter()
-        .map(|value| integer_metadata(value, name))
+        .map(|value| {
+            if value.is_nan() {
+                Ok(None)
+            } else {
+                integer_metadata(value, name).map(Some)
+            }
+        })
         .collect()
 }
 

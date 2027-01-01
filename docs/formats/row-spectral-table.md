@@ -29,11 +29,12 @@ column is the axis. The reader recognises the axis from any of:
   JASCO-style `XUNITS` / `YUNITS` followed by `XYDATA`.
 
 The delimiter (comma, semicolon, tab or whitespace) is auto-detected and the
-native axis order (ascending or descending) is preserved. An explicit axis
-heading with a unit such as `Wavelength_nm` takes precedence over numeric
-signal labels. With a bare corner label such as `Wavelength`, text sample
-IDs select a matrix. Two ordered numeric axes are ambiguous. Supply an axis
-unit or rename the first heading to `sample_id` for a matrix. Quoted fields can
+native axis order (ascending or descending) is preserved. Text sample IDs
+in the first column with numeric band headings select a matrix. When both
+directions contain numbers, a unit such as `Wavelength_nm` identifies the
+first column as the axis. A bare heading such as `Wavelength` with ordered
+numeric band labels is ambiguous. Supply an axis unit or rename the first
+heading to `sample_id` for a wavelength matrix in nm. Quoted fields can
 contain delimiters and doubled double quotes on one physical line.
 
 ## What nirs4all-formats extracts
