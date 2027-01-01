@@ -640,11 +640,13 @@ fn declared_length_unit(lower: &str) -> Option<&'static str> {
     let (name, suffix) = lower.split_once([' ', '_', '-', '[', '(', '/'])?;
     let unit = suffix.trim_matches([' ', '[', ']', '(', ')', '/']);
     match name {
-        "wavenumber" | "wavenumbers" => Some(if INVERSE_CM.contains(&unit) {
-            "cm-1"
-        } else {
-            "index"
-        }),
+        "wavenumber" | "wavenumbers" => Some(
+            if INVERSE_CM.contains(&unit) || matches!(unit, "cm1" | "cm_1") {
+                "cm-1"
+            } else {
+                "index"
+            },
+        ),
         "wavelength" | "wavelengths" => Some(match unit {
             "nm" | "nanometer" | "nanometers" | "nanometre" | "nanometres" => "nm",
             token if is_micrometer_unit(token) => "um",
@@ -854,17 +856,25 @@ fn text_id_matrix(text: &str) -> bool {
     })
 }
 
-pub(super) fn matrix_axis(label: &str) -> Option<(String, AxisKind)> {
+/// Shared by ordinary and preamble-prefixed matrices. A named corner
+/// describes the bands, and the cells below it identify samples.
+pub(super) fn matrix_axis(headers: &[String]) -> Result<(String, AxisKind, bool)> {
+    let label = headers.first().map_or("", String::as_str);
     let lower = label.trim().to_ascii_lowercase();
     if !explicit_axis_label(&lower) {
-        return None;
+        return Ok(("nm".into(), AxisKind::Wavelength, false));
     }
     let unit = match lower.as_str() {
         "wavelength" | "wavelengths" => "nm".to_string(),
         _ => infer_axis_unit(&lower, None, &[]),
     };
+    if unit == "index" {
+        return Err(Error::InvalidRecord(
+            "matrix corner does not declare a spectral unit".into(),
+        ));
+    }
     let kind = infer_axis_kind(&lower, &unit);
-    Some((unit, kind))
+    Ok((unit, kind, true))
 }
 
 fn bare_axis_label(label: &str) -> bool {

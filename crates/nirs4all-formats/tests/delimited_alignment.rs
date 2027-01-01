@@ -132,6 +132,25 @@ fn matrix_corners_respect_explicit_micrometers_and_refuse_unknown_units() {
 }
 
 #[test]
+fn preamble_matrix_uses_the_same_corner_and_sample_ids() {
+    let read = |corner: &str| {
+        let input = format!(
+            "Export\n{corner},400,404,408,412,416,420,424,428,432,436\nS1,1,2,3,4,5,6,7,8,9,10\n"
+        );
+        open_bytes("x.csv", input.as_bytes())
+    };
+    for name in ["Wavenumber (cm-1)", "wavenumber_cm1", "wavenumber_cm_1"] {
+        let records = read(name).unwrap();
+        assert_eq!(records[0].metadata["sample_id"], "S1");
+        let axis = &records[0].signals["absorbance"].axis;
+        assert_eq!(axis.unit, "cm-1");
+        assert_eq!(axis.kind, AxisKind::Wavenumber);
+    }
+    assert!(read("Wavelength Å").is_err());
+    assert!(read("Wavenumber (1/um)").is_err());
+}
+
+#[test]
 fn matrix_corners_preserve_targets_units_and_preambles() {
     let rows = open_bytes(
         "x.csv",

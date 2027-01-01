@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use nirs4all_formats_core::{
-    AxisKind, Confidence, Error, FormatProbe, Result, SignalType, SourceFile,
-};
+use nirs4all_formats_core::{Confidence, Error, FormatProbe, Result, SignalType, SourceFile};
 use serde_json::{json, Value};
 
 use crate::readers::csv_like::{flag_gaps, spectral_values, SkippedRows};
 use crate::readers::foss_winisi::ZERO_CONSTITUENTS_WARNING;
+use crate::readers::spectral_table::matrix_axis;
 use crate::readers::util::{
     data_fields, detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
     split_fields, text_lossy_from_bytes, SingleSignalSpec,
@@ -179,6 +178,7 @@ fn read_matrix_records(
 ) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
     let lines: Vec<&str> = text.lines().collect();
     let constituents_start = winisi_constituents_start(&lines, &layout);
+    let (axis_unit, axis_kind, sample_corner) = matrix_axis(&layout.headers)?;
     let mut records = Vec::new();
     let mut skipped_rows = SkippedRows::default();
     for (row_index, raw) in lines.iter().skip(layout.data_start).enumerate() {
@@ -206,7 +206,8 @@ fn read_matrix_records(
                 continue;
             }
             let key = normalize_key(header);
-            if is_sample_id_header(header) || (header.is_empty() && column == 0) {
+            if is_sample_id_header(header) || (column == 0 && (sample_corner || header.is_empty()))
+            {
                 metadata.insert("sample_id".to_string(), json!(value));
             } else if let Some(number) = parse_number(&value) {
                 if number == 0.0 && constituents_start.is_some_and(|start| column >= start) {
@@ -226,8 +227,8 @@ fn read_matrix_records(
             source.clone(),
             SingleSignalSpec {
                 axis_values: layout.axis.clone(),
-                axis_unit: "nm".to_string(),
-                axis_kind: AxisKind::Wavelength,
+                axis_unit: axis_unit.clone(),
+                axis_kind: axis_kind.clone(),
                 values,
                 signal_name: "absorbance".to_string(),
                 signal_type: SignalType::Absorbance,

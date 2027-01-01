@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use nirs4all_formats_core::{
-    AxisKind, Confidence, Error, FormatProbe, Result, SignalType, SpectralRecord,
-};
+use nirs4all_formats_core::{Confidence, Error, FormatProbe, Result, SignalType, SpectralRecord};
 use serde_json::{json, Value};
 
 use crate::readers::spectral_table::{matrix_axis, starts_with_explicit_axis};
@@ -78,14 +76,7 @@ impl Reader for CsvLikeReader {
         let delimiter = detect_delimiter(header_line)?
             .ok_or_else(|| Error::InvalidRecord("no numeric spectral headers found".to_string()))?;
         let headers = split_fields(header_line, Some(delimiter))?;
-        let corner = headers.first().and_then(|label| matrix_axis(label));
-        let sample_corner = corner.is_some();
-        let (axis_unit, axis_kind) = corner.unwrap_or_else(|| ("nm".into(), AxisKind::Wavelength));
-        if axis_unit == "index" {
-            return Err(Error::InvalidRecord(
-                "matrix corner does not declare a spectral unit".into(),
-            ));
-        }
+        let (axis_unit, axis_kind, sample_corner) = matrix_axis(&headers)?;
         let mut spectral_indices = Vec::new();
         let mut axis = Vec::new();
         let mut other_columns = Vec::new();
