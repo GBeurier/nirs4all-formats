@@ -118,6 +118,7 @@ pub(super) fn mat5_arrays(
 
 const CELL: u32 = 1;
 const CHAR: u32 = 4;
+const LOGICAL: u32 = 0x0200;
 
 fn mat5_array(bytes: &[u8], endian: Mat5Endian, allowance: &mut Allowance) -> Result<FileArray> {
     const OPAQUE: u32 = 17;
@@ -149,10 +150,16 @@ fn mat5_array(bytes: &[u8], endian: Mat5Endian, allowance: &mut Allowance) -> Re
         6..=15 if flags & MAT5_COMPLEX != 0 => Err(COMPLEX.to_string()),
         6..=15 => {
             allowance.take(&shape, 8)?;
+            // MAT5 may pack integral doubles into a one-byte storage type.
+            let kind = match class {
+                _ if flags & LOGICAL != 0 => NumberKind::Boolean,
+                6 | 7 => NumberKind::Float,
+                _ => NumberKind::Integer,
+            };
             read_mat5_subelement(bytes, &mut cursor, endian)
                 .and_then(|(tag, data)| {
                     let values = mat5_numeric_values(tag.data_type, data, endian)?;
-                    numbers(kind_of(tag.data_type), values, &shape)
+                    numbers(kind, values, &shape)
                 })
                 .map_err(reason)
         }
@@ -369,6 +376,14 @@ fn mat73_array(
         (_, Datatype::Compound { .. }) => Err(COMPLEX.to_string()),
         (_, Datatype::FloatingPoint { .. } | Datatype::FixedPoint { .. }) => {
             let kind = match (class.as_deref(), dataset.dtype()) {
+                (Some("logical"), _) => NumberKind::Boolean,
+                (
+                    Some(
+                        "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64"
+                        | "uint64",
+                    ),
+                    _,
+                ) => NumberKind::Integer,
                 (Some("double" | "single"), _) | (_, Datatype::FloatingPoint { .. }) => {
                     NumberKind::Float
                 }

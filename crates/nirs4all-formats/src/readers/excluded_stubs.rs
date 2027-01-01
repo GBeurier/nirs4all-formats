@@ -26,9 +26,6 @@ use nirs4all_formats_core::{Confidence, Error, FormatProbe, Result, SpectralReco
 
 use crate::Reader;
 
-#[cfg(not(feature = "fmt-hdf5"))]
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
-
 /// Build the "this reader is excluded from this build" error message.
 ///
 /// `format` is the human-facing format label; `feature` is the Cargo feature
@@ -80,7 +77,7 @@ impl Reader for ExcludedHdf5NetcdfReader {
         let is_netcdf_classic = head.starts_with(b"CDF\x01")
             || head.starts_with(b"CDF\x02")
             || head.starts_with(b"CDF\x05");
-        if head.starts_with(HDF5_MAGIC) || is_netcdf_classic {
+        if crate::registry::hdf5_start(head).is_some() || is_netcdf_classic {
             Some(excluded_probe("HDF5/netCDF", self.name()))
         } else {
             None

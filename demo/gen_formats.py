@@ -40,6 +40,8 @@ def catalogue_json() -> str:
             "blocked": int(row["Blocked"]),
             "status": STATUSES[row["NIRS coverage"]],
         }
+        if row["Profile and evidence"].startswith("Rust only."):
+            entry["access"] = "rust"
         total = sum(entry[field] for field in ("ok", "partial", "planned", "blocked"))
         if entry["variants"] != total:
             raise ValueError(f"Inconsistent variant counts for {entry['name']}")

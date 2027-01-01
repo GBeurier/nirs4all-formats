@@ -3,9 +3,9 @@
 use std::io::{Cursor, Read, Write};
 
 use nirs4all_formats::{
-    decode_xlsx_cells, DecodedCell, DecodedWorkbook, XlsxCellOrigin, XlsxCellValue, XlsxDateKind,
-    XlsxDecodeError, XlsxDecodeLimits, XlsxDecodeUsage, XlsxUsedExtent, XLSX_CELLS_OPERATION,
-    XLSX_CELLS_VERSION,
+    decode_xlsx_cells, visit_xlsx_cells_with_fill, DecodedCell, DecodedWorkbook, XlsxCellOrigin,
+    XlsxCellValue, XlsxDateKind, XlsxDecodeError, XlsxDecodeLimits, XlsxDecodeUsage, XlsxFill,
+    XlsxUsedExtent, XLSX_CELLS_OPERATION, XLSX_CELLS_VERSION,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -769,4 +769,80 @@ fn streamed_cells_preserve_rgb_and_numeric_lexemes() {
     .unwrap();
     assert_eq!(got, expected.sheets[0].cells);
     assert_eq!(usage, expected.usage);
+}
+
+#[test]
+fn streamed_fills_follow_workbook_styles_relationship_and_pattern() {
+    let package = format!(
+        r#"<Relationships><Relationship Id="doc" Type="{REL}/officeDocument" Target="data/workbook.xml"/></Relationships>"#
+    );
+    let workbook = format!(
+        r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="S" sheetId="1" r:id="s"/></sheets></workbook>"#
+    );
+    let styles = concat!(
+        r#"<styleSheet><fills><fill><patternFill><fgColor rgb="FFFF0000"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="none"><fgColor rgb="FFFF0000"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="solid"><fgColor indexed="10"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="darkGrid"><fgColor rgb="FFFF0000"/></patternFill></fill>"#,
+        r#"<fill><patternFill patternType="solid"><bgColor rgb="FFFF0000"/></patternFill></fill></fills>"#,
+        r#"<cellXfs><xf fillId="0"/><xf fillId="1"/><xf fillId="2"/><xf fillId="3"/><xf fillId="4"/><xf fillId="5"/><xf fillId="6"/></cellXfs></styleSheet>"#,
+    );
+    let cells = (0..7)
+        .map(|i| format!(r#"<c s="{i}"><v>{i}</v></c>"#))
+        .collect::<String>();
+    let sheet = worksheet(&format!("<row>{cells}</row>"));
+    for target in ["../shared/style.xml", "/shared/style.xml"] {
+        let rels = format!(
+            r#"<Relationships><Relationship Id="s" Type="{REL}/worksheet" Target="sheet.xml"/><Relationship Id="styles" Type="{REL}/styles" Target="{target}"/></Relationships>"#
+        );
+        let bytes = zip_parts(&[
+            ("_rels/.rels", &package),
+            ("data/workbook.xml", &workbook),
+            ("data/_rels/workbook.xml.rels", &rels),
+            ("data/sheet.xml", &sheet),
+            ("SHARED/STYLE.XML", styles),
+        ]);
+        // Differential formats are outside the cell-fill index space.
+        let invalid = styles.replace(r#"fillId="6""#, r#"fillId="7""#).replace(
+            "</styleSheet>",
+            "<dxfs><dxf><fill/></dxf></dxfs></styleSheet>",
+        );
+        let malformed = zip_parts(&[
+            ("_rels/.rels", &package),
+            ("data/workbook.xml", &workbook),
+            ("data/_rels/workbook.xml.rels", &rels),
+            ("data/sheet.xml", &sheet),
+            ("SHARED/STYLE.XML", &invalid),
+        ]);
+        assert!(visit_xlsx_cells_with_fill(
+            &malformed,
+            XlsxDecodeLimits::unlimited(),
+            |_, _, _| Ok(())
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("invalid XLSX fill reference"));
+        let mut fills = Vec::new();
+        visit_xlsx_cells_with_fill(&bytes, XlsxDecodeLimits::unlimited(), |name, cell, fill| {
+            assert_eq!(name, "S");
+            assert_eq!(cell.position, (0, fills.len() as u32));
+            fills.push(fill.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            fills,
+            [
+                XlsxFill::NoFill,
+                XlsxFill::NoFill,
+                XlsxFill::SolidRgb("FFFF0000".into()),
+                XlsxFill::SolidIndexed("10".into()),
+                XlsxFill::SolidTheme("4".into()),
+                XlsxFill::NonSolid,
+                XlsxFill::SolidUnknown,
+            ]
+        );
+    }
 }

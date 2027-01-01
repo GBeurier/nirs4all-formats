@@ -21,3 +21,17 @@ The default is one record per selected pixel. ENVI Standard and the AVIRIS ERDAS
 Native reads distinguish unsupported format, unsupported options, missing/unavailable companion, ambiguous format, invalid data and I/O. Python native read exceptions and JS read errors expose the Rust category through the exception's `code` attribute. The C and C-backed bindings expose numeric statuses or mapped enums. A plan may also successfully return questions or a scientific refusal for a specific conversion. Read these structured results before writing. The CLI reports a nonzero exit and a diagnostic on failure. R surfaces native or CLI diagnostics through its condition mechanism.
 
 See the [C status table](bindings/capi.md), [export contracts](EXPORTS.md), [WASM options](bindings/wasm.md), [declared profiles](NON_SPECTRAL_PROFILES.md) and [versioning rules](VERSIONING.md).
+
+## Rust operations for preparation recipes
+
+The following operations accept explicitly selected data layouts. They are
+separate from registry discovery and from the binding surface.
+
+| Input | Rust entry point | Contract |
+| --- | --- | --- |
+| [MATLAB](formats/matlab.md) | `read_mat5_struct_fields`, `read_fertigation_dso` | Select named fields. Use `cell_at` and `number_at` for coordinate access. |
+| Excel | `read_xls_sheets`, `decode_xlsx_cells`, `visit_xlsx_cells_with_fill` | XLS preserves worksheet coordinates. The XLSX visitor distinguishes explicit solid RGB, unresolved colours and absent or non-solid patterns. Conditional formatting is outside this profile. |
+| HDF5 and Parquet | `open_hdf5_bytes`, `parquet_batches` | Use the exported `Hdf5File`, `ParquetBytes` and `ParquetRecordBatchReader` types with the corresponding feature enabled. |
+| Raster | `read_cubert_tiff`, `read_gray8_raster` | Enable `fmt-raster` for these specific profiles. |
+| R workspace | `read_ohpl_workspace` | Decode the OHPL block layout within the supplied limit. |
+| [Unscrambler](formats/unscrambler.md) | `read_unsb_matrix` | Read the raw matrix without inferring a missing-value code. |

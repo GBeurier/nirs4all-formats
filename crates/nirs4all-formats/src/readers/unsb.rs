@@ -18,7 +18,8 @@ pub struct UnsbMatrix {
     pub columns: usize,
     pub sample_codes: Vec<String>,
     pub headers: Vec<String>,
-    /// Source values in row-major order.
+    /// Raw binary32 values in row-major order. Missing codes from other
+    /// Unscrambler layouts are not inferred for this project format.
     pub values: Vec<f32>,
 }
 
@@ -314,6 +315,21 @@ mod tests {
         assert_eq!(matrix.headers, ["name", "42.5"]);
         assert_eq!(matrix.values[0].to_bits(), 0x80000000);
         assert_eq!(matrix.values[1].to_bits(), 0x7fc00042);
+    }
+
+    #[test]
+    fn does_not_infer_missing_codes_from_other_unscrambler_layouts() {
+        let mut data = vec![0, 0];
+        data.extend(
+            [-9.973e23_f32, 0.125]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        let bytes = zip(&[("_data/1.bin", &data), ("_data/1.xml", MATRIX_XML)]);
+        assert_eq!(
+            read_unsb_matrix(&bytes, "1", 1024).unwrap().values,
+            [-9.973e23_f32, 0.125]
+        );
     }
 
     #[test]

@@ -168,10 +168,58 @@ fn relationships(
     }
 }
 
-fn sheet_paths(
+struct WorkbookParts {
+    sheets: Vec<(String, String)>,
+    styles: Option<String>,
+}
+
+fn style_path(
+    cache: &HashMap<String, String>,
+    directory: &str,
+    relationships: &[HashMap<String, String>],
+) -> DecodeResult<Option<String>> {
+    let mut styles = relationships.iter().filter(|rel| {
+        rel.get("Type")
+            .is_some_and(|kind| kind.ends_with("/relationships/styles"))
+    });
+    let Some(rel) = styles.next() else {
+        let path = format!("{directory}styles.xml");
+        return Ok(cache
+            .contains_key(&path.to_ascii_lowercase())
+            .then_some(path));
+    };
+    if styles.next().is_some() {
+        return Err(decode_error("multiple workbook styles relationships"));
+    }
+    if rel.get("TargetMode").is_some_and(|mode| mode != "Internal") {
+        return Err(decode_error("workbook styles must be an internal ZIP part"));
+    }
+    let target = rel
+        .get("Target")
+        .ok_or_else(|| decode_error("missing styles target"))?;
+    let target = unescape_attr(target)?;
+    let path = if let Some(absolute) = target.strip_prefix('/') {
+        absolute.to_owned()
+    } else {
+        format!("{directory}{target}")
+    };
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "." => {}
+            ".." if segments.pop().is_some() => {}
+            ".." | "" => return Err(decode_error("invalid workbook styles target")),
+            segment => segments.push(segment),
+        }
+    }
+    Ok(Some(segments.join("/")))
+}
+
+fn workbook_parts(
     archive: &mut Archive<'_>,
     cache: &HashMap<String, String>,
-) -> DecodeResult<Vec<(String, String)>> {
+    read_styles: bool,
+) -> DecodeResult<WorkbookParts> {
     let package = relationships(archive, cache, "_rels/.rels")?;
     let mut target = None;
     for rel in package {
@@ -201,6 +249,11 @@ fn sheet_paths(
         cache,
         &format!("{xl_path}_rels/{workbook_name}.rels"),
     )?;
+    let styles = if read_styles {
+        style_path(cache, xl_path, &rels)?
+    } else {
+        None
+    };
     let mut targets = HashMap::new();
     for rel in rels {
         if let Some(id) = rel.get("Id") {
@@ -212,7 +265,10 @@ fn sheet_paths(
     let key = path.to_ascii_lowercase();
     let zip_name = cache.get(&key).map(String::as_str).unwrap_or(&path);
     if archive.index_for_name(zip_name).is_none() {
-        return Ok(Vec::new());
+        return Ok(WorkbookParts {
+            sheets: Vec::new(),
+            styles,
+        });
     }
     let mut xml = part_xml(archive, cache, &path)?;
     let mut buf = Vec::new();
@@ -242,7 +298,9 @@ fn sheet_paths(
                     .unwrap_or_else(|| format!("{xl_path}{target}"));
                 sheets.push((name, path));
             }
-            Event::End(end) if end.local_name().as_ref() == "workbook" => return Ok(sheets),
+            Event::End(end) if end.local_name().as_ref() == "workbook" => {
+                return Ok(WorkbookParts { sheets, styles });
+            }
             Event::Eof => return Err(decode_error("unexpected EOF in workbook")),
             _ => {}
         }
@@ -490,16 +548,52 @@ pub fn decode_xlsx_cells(
     process_workbook(bytes, source_name, limits, None)
 }
 
-type Visitor<'a> = dyn FnMut(&str, DecodedCell, Option<&str>) -> DecodeResult<()> + 'a;
+/// Direct cell fill evidence. Conditional formats and palette/theme rendering
+/// are outside this operation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum XlsxFill {
+    /// There is no direct cell fill.
+    #[default]
+    NoFill,
+    /// The literal RGB token (usually ARGB) of an explicit solid fill.
+    SolidRgb(String),
+    /// The solid fill selects an indexed palette entry.
+    SolidIndexed(String),
+    /// The solid fill selects a workbook theme colour.
+    SolidTheme(String),
+    /// A solid fill with automatic or otherwise unspecified foreground colour.
+    SolidUnknown,
+    /// A gradient or pattern other than a solid fill.
+    NonSolid,
+}
+
+type Visitor<'a> = dyn FnMut(&str, DecodedCell, &XlsxFill) -> DecodeResult<()> + 'a;
 
 /// Visit sparse cells in sheet and row order. Only the current cell and workbook
-/// dictionaries are retained. The final argument is the explicit foreground RGB
-/// token of the cell's fill (typically ARGB), if present. Theme and conditional
-/// colours are not rendered. Discard partial results if decoding fails.
+/// dictionaries are retained. The final argument reports an explicit RGB token
+/// on a solid fill. Use [`visit_xlsx_cells_with_fill`] to distinguish an indexed,
+/// theme or unsupported fill from an unfilled cell. Discard partial results if
+/// decoding fails.
 pub fn visit_xlsx_cells(
     bytes: &[u8],
     limits: XlsxDecodeLimits,
     mut visit: impl FnMut(&str, DecodedCell, Option<&str>) -> DecodeResult<()>,
+) -> DecodeResult<XlsxDecodeUsage> {
+    visit_xlsx_cells_with_fill(bytes, limits, |sheet, cell, fill| {
+        let rgb = match fill {
+            XlsxFill::SolidRgb(rgb) => Some(rgb.as_str()),
+            _ => None,
+        };
+        visit(sheet, cell, rgb)
+    })
+}
+
+/// Visit sparse cells in sheet and row order with their direct fill evidence.
+/// Discard partial results if decoding fails.
+pub fn visit_xlsx_cells_with_fill(
+    bytes: &[u8],
+    limits: XlsxDecodeLimits,
+    mut visit: impl FnMut(&str, DecodedCell, &XlsxFill) -> DecodeResult<()>,
 ) -> DecodeResult<XlsxDecodeUsage> {
     Ok(process_workbook(bytes, "", limits, Some(&mut visit))?.usage)
 }
@@ -507,14 +601,14 @@ pub fn visit_xlsx_cells(
 fn cell_fills(
     archive: &mut Archive<'_>,
     cache: &HashMap<String, String>,
-) -> DecodeResult<Vec<Option<String>>> {
-    if !cache.contains_key("xl/styles.xml") {
-        return Ok(Vec::new());
-    }
-    let mut xml = part_xml(archive, cache, "xl/styles.xml")?;
+    path: &str,
+) -> DecodeResult<Vec<XlsxFill>> {
+    let mut xml = part_xml(archive, cache, path)?;
     let mut fills = Vec::new();
     let mut formats = Vec::new();
+    let mut in_fills = false;
     let mut in_fill = false;
+    let mut solid = false;
     let mut in_xfs = false;
     let mut buf = Vec::new();
     loop {
@@ -529,19 +623,46 @@ fn cell_fills(
                         .unwrap_or(0);
                     formats.push(index);
                 }
-                "fill" => {
+                "fills" => in_fills = true,
+                "fill" if in_fills => {
                     in_fill = true;
-                    fills.push(None);
+                    fills.push(XlsxFill::NoFill);
                 }
-                "fgColor" if in_fill => {
+                "patternFill" if in_fill => {
+                    let pattern = raw_attr(&s, "patternType")?;
+                    solid = pattern.as_deref() == Some("solid");
                     if let Some(last) = fills.last_mut() {
-                        *last = raw_attr(&s, "rgb")?;
+                        *last = match pattern.as_deref() {
+                            Some("solid") => XlsxFill::SolidUnknown,
+                            None | Some("none") => XlsxFill::NoFill,
+                            _ => XlsxFill::NonSolid,
+                        };
+                    }
+                }
+                "gradientFill" if in_fill => {
+                    if let Some(last) = fills.last_mut() {
+                        *last = XlsxFill::NonSolid;
+                    }
+                }
+                "fgColor" if solid => {
+                    if let Some(last) = fills.last_mut() {
+                        *last = if let Some(rgb) = raw_attr(&s, "rgb")? {
+                            XlsxFill::SolidRgb(rgb)
+                        } else if let Some(index) = raw_attr(&s, "indexed")? {
+                            XlsxFill::SolidIndexed(index)
+                        } else if let Some(theme) = raw_attr(&s, "theme")? {
+                            XlsxFill::SolidTheme(theme)
+                        } else {
+                            XlsxFill::SolidUnknown
+                        };
                     }
                 }
                 _ => {}
             },
             Event::End(e) => match e.local_name().as_ref() {
                 "cellXfs" => in_xfs = false,
+                "patternFill" => solid = false,
+                "fills" => in_fills = false,
                 "fill" => in_fill = false,
                 _ => {}
             },
@@ -553,7 +674,7 @@ fn cell_fills(
         .into_iter()
         .map(|idx| match fills.get(idx) {
             Some(fill) => Ok(fill.clone()),
-            None if idx == 0 => Ok(None),
+            None if idx == 0 => Ok(XlsxFill::NoFill),
             None => Err(decode_error("invalid XLSX fill reference")),
         })
         .collect()
@@ -577,7 +698,10 @@ fn process_workbook(
     }
     let mut workbook: Xlsx<_> = Xlsx::new(Cursor::new(bytes)).map_err(decode_error)?;
     // C5: worksheet overlay/resolution begins only after calamine initialization.
-    let paths = sheet_paths(&mut archive, &cache)?;
+    let WorkbookParts {
+        sheets: mut paths,
+        styles,
+    } = workbook_parts(&mut archive, &cache, visitor.is_some())?;
     let mut sheet_names = workbook.sheet_names();
     if paths.iter().map(|(name, _)| name).ne(sheet_names.iter()) {
         return Err(decode_error(
@@ -586,7 +710,6 @@ fn process_workbook(
     }
     // Chart tabs have no cell grid. Compare the complete tab order above, then
     // expose only the worksheet inventory that can be decoded into cells.
-    let mut paths = paths;
     let tabs = workbook.sheets_metadata();
     paths.retain(|(name, _)| {
         !tabs
@@ -594,8 +717,8 @@ fn process_workbook(
             .any(|tab| tab.name == *name && tab.typ == calamine::SheetType::ChartSheet)
     });
     sheet_names = paths.iter().map(|(name, _)| name.clone()).collect();
-    let styles = if visitor.is_some() {
-        cell_fills(&mut archive, &cache)?
+    let styles = if let Some(path) = styles {
+        cell_fills(&mut archive, &cache, &path)?
     } else {
         Vec::new()
     };
@@ -681,7 +804,11 @@ fn process_workbook(
                 if style > 0 && style >= styles.len() {
                     return Err(decode_error("invalid XLSX style reference"));
                 }
-                callback(&name, decoded, styles.get(style).and_then(Option::as_deref))?;
+                callback(
+                    &name,
+                    decoded,
+                    styles.get(style).unwrap_or(&XlsxFill::NoFill),
+                )?;
             } else {
                 cells.push(decoded);
             }

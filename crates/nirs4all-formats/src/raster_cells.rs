@@ -256,4 +256,53 @@ mod tests {
             assert!(read_cubert_tiff(input).is_err());
         }
     }
+
+    #[test]
+    fn cubert_preserves_wavelengths_and_interleaved_pixel_order() {
+        let names = b"450nm\x00504.5nm\x00605nm\x00700nm\x00";
+        let pixels: [u16; 24] = [
+            0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33, 40, 41, 42, 43, 50, 51, 52,
+            65535,
+        ];
+        let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+        let tags = 13_u16;
+        let bits = 8 + 2 + u32::from(tags) * 12 + 4;
+        let sample_format = bits + 8;
+        let ink_names = sample_format + 8;
+        let strip = ink_names + names.len() as u32;
+        bytes.extend(tags.to_le_bytes());
+        for (tag, kind, count, value) in [
+            (256_u16, 3_u16, 1_u32, 3),
+            (257, 3, 1, 2),
+            (258, 3, 4, bits),
+            (259, 3, 1, 1),
+            (262, 3, 1, 2),
+            (273, 4, 1, strip),
+            (274, 3, 1, 1),
+            (277, 3, 1, 4),
+            (278, 3, 1, 2),
+            (279, 4, 1, pixels.len() as u32 * 2),
+            (284, 3, 1, 1),
+            (333, 2, names.len() as u32, ink_names),
+            (339, 3, 4, sample_format),
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(count.to_le_bytes());
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(0_u32.to_le_bytes());
+        for value in [16_u16; 4].into_iter().chain([1_u16; 4]) {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(names);
+        for pixel in pixels {
+            bytes.extend(pixel.to_le_bytes());
+        }
+
+        let raster = read_cubert_tiff(&bytes).unwrap();
+        assert_eq!((raster.width, raster.height), (3, 2));
+        assert_eq!(raster.wavelength_nm, [450., 504.5, 605., 700.]);
+        assert_eq!(raster.pixels, pixels);
+    }
 }

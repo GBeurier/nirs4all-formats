@@ -70,3 +70,9 @@ the caller's responsibility. The API does not execute models in the project.
 
 Synthetic ZIP tests exercise the matrix contract. Local verification used
 two Enoki assay projects and their companion workbook.
+
+The UNSB operation preserves the original binary32 values, including NaNs.
+There is no verified missing-code equivalence between UNSB and the older
+`.00D` layout. Check for the candidate `-9.973e23_f32` before using a
+matrix in analysis and resolve it against the project's reference export.
+The Enoki recipe requires agreement with its companion workbook.

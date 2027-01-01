@@ -455,7 +455,7 @@ function formatRow(f) {
   const parts = f.ext.split(",").map((e) => e.trim()).filter(Boolean);
   const exts = parts.slice(0, 5).map((e) => `<code>${esc(e)}</code>`).join("") + (parts.length > 5 ? `<code>+${parts.length - 5}</code>` : "");
   return `<tr style="--rc:${m.dot}">
-    <td><div class="f-name">${esc(f.name)}</div><div class="f-vendor">${esc(f.vendor)}</div></td>
+    <td><div class="f-name">${esc(f.name)}${f.access === "rust" ? " · Rust API only" : ""}</div><div class="f-vendor">${esc(f.vendor)}</div></td>
     <td><div class="f-ext">${exts}</div></td>
     <td><div class="cov" title="${esc(covTip)}">
       <div class="cov-bar" aria-hidden="true">${seg(f.ok, "var(--teal)")}${seg(f.partial, "var(--amber)")}${seg(rest, "transparent")}</div>

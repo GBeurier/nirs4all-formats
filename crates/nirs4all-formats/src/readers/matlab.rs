@@ -553,7 +553,11 @@ fn records_from_unscrambler_export(
     };
     let char_rows = |value: &Mat5Value| -> Result<Vec<String>> {
         match value {
-            Mat5Value::Char { rows, .. } => Ok(rows.clone()),
+            // Alignment spaces are no part of an export label: " *" marks a signal column.
+            Mat5Value::Char { rows, .. } => Ok(rows
+                .iter()
+                .map(|row| row.trim_matches(['\0', ' ']).to_string())
+                .collect()),
             _ => Err(Error::InvalidRecord(
                 "Unscrambler MAT labels must be character matrices".into(),
             )),
@@ -1474,9 +1478,13 @@ struct Mat5Document {
 
 impl Mat5Document {
     fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_selected(bytes, None)
+    }
+
+    fn parse_selected(bytes: &[u8], selection: Option<(&str, &[&str])>) -> Result<Self> {
         let (endian, content) = mat5_content(bytes)?;
         let mut values = BTreeMap::new();
-        for value in parse_mat5_elements(content, endian)? {
+        for value in parse_mat5_elements(content, endian, selection)? {
             if let Some(name) = value.name() {
                 values.insert(name.to_string(), value);
             }
@@ -1625,7 +1633,11 @@ impl Mat5ArrayClass {
     }
 }
 
-fn parse_mat5_elements(bytes: &[u8], endian: Mat5Endian) -> Result<Vec<Mat5Value>> {
+fn parse_mat5_elements(
+    bytes: &[u8],
+    endian: Mat5Endian,
+    selection: Option<(&str, &[&str])>,
+) -> Result<Vec<Mat5Value>> {
     let mut values = Vec::new();
     let inflate = |data: &[u8]| {
         let mut decoded = Vec::new();
@@ -1637,19 +1649,27 @@ fn parse_mat5_elements(bytes: &[u8], endian: Mat5Endian) -> Result<Vec<Mat5Value
         Ok(decoded)
     };
     each_mat5_matrix(bytes, endian, &inflate, &mut |data| {
-        values.push(parse_mat5_matrix(data, endian)?);
+        values.push(parse_mat5_matrix_selected(data, endian, selection)?);
         Ok(())
     })?;
     Ok(values)
 }
 
 fn parse_mat5_matrix(bytes: &[u8], endian: Mat5Endian) -> Result<Mat5Value> {
+    parse_mat5_matrix_selected(bytes, endian, None)
+}
+
+fn parse_mat5_matrix_selected(
+    bytes: &[u8],
+    endian: Mat5Endian,
+    selection: Option<(&str, &[&str])>,
+) -> Result<Mat5Value> {
     let mut cursor = 0_usize;
     let flag_word = read_mat5_flags(bytes, &mut cursor, endian)?;
-    if flag_word & MAT5_COMPLEX != 0 {
-        return Err(Error::InvalidRecord(
-            "MATLAB structured mapper does not support complex arrays".into(),
-        ));
+    // A selected top-level struct only needs its own matrix and a possible
+    // unnamed uint8 workspace. Opaque variables have no dimensions header.
+    if selection.is_some() && !matches!(flag_word & 0xff, 2 | 3 | 9) {
+        return Ok(Mat5Value::Empty);
     }
     if flag_word & 0xff == 17 {
         return parse_mcos_string_reference(bytes, &mut cursor, endian);
@@ -1657,13 +1677,30 @@ fn parse_mat5_matrix(bytes: &[u8], endian: Mat5Endian) -> Result<Mat5Value> {
     let class = Mat5ArrayClass::from_u32(flag_word & 0xff)?;
     let dims = read_mat5_dims(bytes, &mut cursor, endian)?;
     let name = read_mat5_name(bytes, &mut cursor, endian)?;
-
+    if let Some((variable, _)) = selection {
+        if name != variable && !(name.is_empty() && class == Mat5ArrayClass::UInt8) {
+            return Ok(Mat5Value::Empty);
+        }
+    }
+    if flag_word & MAT5_COMPLEX != 0 {
+        return Err(Error::InvalidRecord(
+            "MATLAB structured mapper does not support complex arrays".into(),
+        ));
+    }
     match class {
         Mat5ArrayClass::Cell => parse_mat5_cell(name, dims, bytes, &mut cursor, endian),
-        Mat5ArrayClass::Struct => parse_mat5_struct_like(name, dims, bytes, &mut cursor, endian),
-        Mat5ArrayClass::Object => {
-            let _class_name = read_mat5_named_text(bytes, &mut cursor, endian)?;
-            parse_mat5_struct_like(name, dims, bytes, &mut cursor, endian)
+        Mat5ArrayClass::Struct | Mat5ArrayClass::Object => {
+            if class == Mat5ArrayClass::Object {
+                read_mat5_named_text(bytes, &mut cursor, endian)?;
+            }
+            parse_mat5_struct_like(
+                name,
+                dims,
+                bytes,
+                &mut cursor,
+                endian,
+                selection.map(|(_, names)| names),
+            )
         }
         Mat5ArrayClass::Char => parse_mat5_char(name, dims, bytes, &mut cursor, endian),
         Mat5ArrayClass::Sparse => Err(Error::InvalidRecord(
@@ -1679,6 +1716,7 @@ fn parse_mat5_struct_like(
     bytes: &[u8],
     cursor: &mut usize,
     endian: Mat5Endian,
+    selected: Option<&[&str]>,
 ) -> Result<Mat5Value> {
     let (_, field_len_bytes) = read_mat5_subelement(bytes, cursor, endian)?;
     if field_len_bytes.len() < 4 {
@@ -1706,14 +1744,17 @@ fn parse_mat5_struct_like(
     let element_count = dims_product(&dims)?;
     let mut fields = field_names
         .iter()
+        .filter(|field| selected.is_none_or(|names| names.contains(&field.as_str())))
         .cloned()
         .map(|field_name| (field_name, Vec::with_capacity(element_count)))
         .collect::<BTreeMap<_, _>>();
 
     for _ in 0..element_count {
         for field_name in &field_names {
-            let values = fields.get_mut(field_name).expect("field initialized");
             let (tag, data) = read_mat5_subelement(bytes, cursor, endian)?;
+            let Some(values) = fields.get_mut(field_name) else {
+                continue;
+            };
             if tag.data_type == Mat5DataType::Matrix && tag.data_size > 0 {
                 values.push(parse_mat5_matrix(data, endian)?);
             } else {
@@ -1769,7 +1810,7 @@ fn parse_mat5_char(
     let filled = mat5_char_rows(tag.data_type, data, endian, &dims)?;
     let rows: Vec<String> = filled
         .iter()
-        .map(|row| row.trim_matches(['\0', ' ']).to_string())
+        .map(|row| row.trim_end_matches(['\0', ' ']).to_string())
         .collect();
     let value = match tag.data_type {
         Mat5DataType::UInt16 | Mat5DataType::Utf16 => rows.join("\n"),
@@ -1819,8 +1860,8 @@ fn read_mat5_named_text(bytes: &[u8], cursor: &mut usize, endian: Mat5Endian) ->
 
 /// Selected fields from a named MATLAB v5 structure array.
 ///
-/// Field cells follow the structure elements in MATLAB linear order. Numeric
-/// payloads within each field cell use row-major order.
+/// Each field vector follows the structure elements in MATLAB linear order
+/// (first dimension varies fastest). See [`Mat5Field`] for nested arrays.
 #[derive(Debug)]
 pub struct Mat5StructFields {
     pub shape: Vec<usize>,
@@ -1830,11 +1871,14 @@ pub struct Mat5StructFields {
 /// A numeric array, character array, or absent cell in a MATLAB structure.
 #[derive(Debug, PartialEq)]
 pub enum Mat5Field {
+    /// Row-major numbers, as in `read_arrays`. See [`Self::number_at`].
     Numbers {
         shape: Vec<usize>,
         values: Vec<f64>,
     },
+    /// Character rows retain leading spaces and omit trailing padding.
     TextRows(Vec<String>),
+    /// MATLAB linear order (column-major), including nested cells. See [`Self::cell_at`].
     Cells {
         shape: Vec<usize>,
         values: Vec<Mat5Field>,
@@ -1842,13 +1886,52 @@ pub enum Mat5Field {
     Empty,
 }
 
+impl Mat5Field {
+    /// Look up a cell by zero-based coordinates, independent of storage order.
+    pub fn cell_at(&self, indices: &[usize]) -> Option<&Self> {
+        let Self::Cells { shape, values } = self else {
+            return None;
+        };
+        if shape.len() != indices.len() {
+            return None;
+        }
+        let offset = shape
+            .iter()
+            .zip(indices)
+            .rev()
+            .try_fold(0usize, linear_index)?;
+        values.get(offset)
+    }
+
+    /// Look up a numeric value by zero-based coordinates, independent of storage order.
+    pub fn number_at(&self, indices: &[usize]) -> Option<f64> {
+        let Self::Numbers { shape, values } = self else {
+            return None;
+        };
+        if shape.len() != indices.len() {
+            return None;
+        }
+        let offset = shape.iter().zip(indices).try_fold(0usize, linear_index)?;
+        values.get(offset).copied()
+    }
+}
+
+fn linear_index(offset: usize, (&extent, &index): (&usize, &usize)) -> Option<usize> {
+    if index >= extent {
+        return None;
+    }
+    offset.checked_mul(extent)?.checked_add(index)
+}
+
 /// Decode selected numeric, text, and cell fields of a named MATLAB v5 structure.
+/// Positional MCOS string references are accepted only from the four pinned
+/// tomato leaf stress originals in Zenodo record 12800065.
 pub fn read_mat5_struct_fields(
     bytes: &[u8],
     variable: &str,
     names: &[&str],
 ) -> Result<Mat5StructFields> {
-    let mut document = Mat5Document::parse(bytes)?;
+    let mut document = Mat5Document::parse_selected(bytes, Some((variable, names)))?;
     let Some(Mat5Value::Struct {
         shape, mut fields, ..
     }) = document.values.remove(variable)
@@ -1878,7 +1961,7 @@ pub fn read_mat5_struct_fields(
                     return convert_field(value, name);
                 };
                 if mcos_strings.is_none() {
-                    mcos_strings = Some(mcos_string_workspace(&mut document)?);
+                    mcos_strings = Some(mcos_string_workspace(bytes, &mut document)?);
                 }
                 mcos_strings
                     .as_ref()
@@ -2091,7 +2174,25 @@ fn parse_mcos_string_reference(
     })
 }
 
-fn mcos_string_workspace(document: &mut Mat5Document) -> Result<Vec<Vec<String>>> {
+fn mcos_string_workspace(original: &[u8], document: &mut Mat5Document) -> Result<Vec<Vec<String>>> {
+    use sha2::{Digest, Sha256};
+    // Only the four reviewed files in Zenodo record 12800065 (days 0, 2,
+    // 4 and 7) establish this positional mapping of six string objects.
+    let digest: String = Sha256::digest(original)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if !matches!(
+        digest.as_str(),
+        "f996e8d1ac816fc4b2876e9eb2db96eb5ae4459c2fddd599fc2f7da221884a9d"
+            | "696a6c64345b373b2b282c9da1ca3ab01b165938b6f335a49682080d222ea744"
+            | "6ae26917dfd75dca6143145ecc736c28fbd24f5a2f4f0074dddeceec7009cad2"
+            | "4ab86318ffcb360477a95b73dcfb587cae0acf85385e1577bff8a217f4198d3f"
+    ) {
+        return Err(Error::InvalidRecord(
+            "MATLAB MCOS string references require a pinned tomato leaf stress original".into(),
+        ));
+    }
     let invalid = || Error::InvalidRecord("Unsupported MATLAB MCOS string workspace".into());
     let Some(Mat5Value::Numeric(workspace)) = document.values.remove("") else {
         return Err(invalid());

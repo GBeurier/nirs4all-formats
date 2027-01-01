@@ -23,7 +23,7 @@ variants need a usable sample, specification or redistribution permission.
 | Out of scope | Coverage is outside the spectroscopy reader remit. |
 
 Format availability depends on build features. The default Rust package
-enables HDF5, MATLAB, Parquet and OpenSpecy. The default WASM package enables
+enables HDF5, MATLAB, Parquet, OpenSpecy and the explicit Rust raster API (`fmt-raster`). The default WASM package enables
 HDF5, MATLAB and Parquet. See [installation](installation.md) for package and
 feature selection, and [non-spectral profiles](NON_SPECTRAL_PROFILES.md) for
 the separate declared PNG and VCF operations.
@@ -65,7 +65,7 @@ the separate declared PNG and VCF operations.
 | MATLAB MAT/RData | MATLAB/R ecosystem | `.mat`, `.MAT`, `.RData` | 7 | 6 | 1 | 0 | 0 | Supported | MAT v5, scoped MAT v7.3 and prospectr RData. Requires `fmt-matlab`; arbitrary workspace structures are outside the profile. [Format reference](formats/matlab.md) |
 | WinSpec SPE | Princeton Instruments | `.spe` | 1 | 1 | 0 | 0 | 0 | Scoped | LF-785 SPE 2.2 single-row counts. [Format reference](formats/raman-and-afm.md) |
 | Anasys AXZ | Anasys Instruments | `.axz` | 1 | 1 | 0 | 0 | 0 | Scoped | Tap IR amplitude spectra. [Format reference](formats/raman-and-afm.md) |
-| Unscrambler project matrix | CAMO / The Unscrambler | `.unsb` | 1 | 1 | 0 | 0 | 0 | Scoped | Named float32 matrix through the Rust API. [Format reference](formats/unscrambler.md) |
+| Unscrambler project matrix | CAMO / The Unscrambler | `.unsb` | 1 | 1 | 0 | 0 | 0 | Scoped | Rust only. Named float32 matrix by project dataset ID. [Format reference](formats/unscrambler.md) |
 | Unscrambler non-design data | CAMO / The Unscrambler | `.00D` | 1 | 1 | 0 | 0 | 0 | Partial | Unicode 00D revision 35. Paired MATLAB evidence is local. Designs, models and other revisions remain unsupported. [Format reference](formats/unscrambler.md) |
 | OpenSpecy Raman/(FT)IR | OpenSpecy (R) | `.rds` | 3 | 3 | 0 | 0 | 0 | Supported | Canonical and legacy OpenSpecy spectral R objects. Requires `fmt-openspecy`. [Format reference](formats/openspecy.md) |
 | Perkin Elmer Spectrum / IR | PerkinElmer | `.sp`, `.fsm` | 2 | 1 | 0 | 0 | 1 | Scoped | Scoped SP, including Spectrum 10 FT-MIR. FSM imaging remains unsupported. [Format reference](formats/perkin-elmer.md) |

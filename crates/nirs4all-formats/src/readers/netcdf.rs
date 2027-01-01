@@ -14,7 +14,7 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
-use crate::readers::hdf5_helpers::open_hdf5;
+use crate::readers::hdf5_helpers::{hdf5_origin, hdf5_start, open_hdf5};
 use crate::readers::util::{provenance, single_signal_record, SingleSignalSpec};
 use crate::registry::{ReadOptions, SidecarRequirement};
 use crate::sidecars::FsSidecars;
@@ -28,7 +28,6 @@ const ANDI_MS_MARKERS: &[&str] = &[
     "point_count",
 ];
 const ANDI_MS_MIN_MARKERS: usize = 4;
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
 const MICROTOPS_METADATA_FLOATS: &[&str] = &[
     "lat",
     "lon",
@@ -155,7 +154,7 @@ impl Reader for NetcdfReader {
         if head.starts_with(b"CDF\x01")
             || head.starts_with(b"CDF\x02")
             || head.starts_with(b"CDF\x05")
-            || head.starts_with(b"\x89HDF\r\n\x1a\n")
+            || hdf5_start(head).is_some()
         {
             if count_andi_ms_markers_in_head(head) >= ANDI_MS_MIN_MARKERS {
                 return Some(FormatProbe::new(
@@ -185,7 +184,7 @@ impl Reader for NetcdfReader {
         if !matches!(ext.as_str(), "nc" | "cdf") {
             return vec![];
         }
-        let Ok(file) = NcFile::from_bytes(bytes) else {
+        let Ok(file) = NcFile::from_bytes(netcdf_payload(bytes)) else {
             return vec![];
         };
         if !has_arm_mfrsr_channels(&file) {
@@ -238,6 +237,15 @@ fn path_display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// The pinned NetCDF reader accepts a signature at offset 0 only: skip a valid
+/// HDF5 user block. Other bytes are returned unchanged.
+fn netcdf_payload(bytes: &[u8]) -> &[u8] {
+    match hdf5_origin(bytes) {
+        Ok(start) if !bytes.starts_with(b"CDF") => &bytes[start..],
+        _ => bytes,
+    }
+}
+
 fn read_inner(
     reader_name: &'static str,
     name: &Path,
@@ -245,11 +253,12 @@ fn read_inner(
     sidecars: &Arc<dyn SidecarResolver>,
 ) -> Result<Vec<SpectralRecord>> {
     let source = SourceFile::from_bytes(name, bytes, "primary");
-    let file = NcFile::from_bytes(bytes)
-        .map_err(|error| Error::InvalidRecord(format!("NetCDF open error: {error}")))?;
-    match read_netcdf_records(&file, source.clone(), reader_name, name, sidecars) {
+    let records = NcFile::from_bytes(netcdf_payload(bytes))
+        .map_err(|error| Error::InvalidRecord(format!("NetCDF open error: {error}")))
+        .and_then(|file| read_netcdf_records(&file, source.clone(), reader_name, name, sidecars));
+    match records {
         Ok(records) => Ok(records),
-        Err(error) if bytes.starts_with(HDF5_MAGIC) => {
+        Err(error) if hdf5_start(bytes).is_some() => {
             read_netcdf4_hdf5_records(bytes, source, reader_name, sidecars, error)
         }
         Err(error) => Err(error),
@@ -264,6 +273,9 @@ fn read_netcdf4_hdf5_records(
     original_error: Error,
 ) -> Result<Vec<SpectralRecord>> {
     let hdf5_file = open_hdf5(bytes, sidecars.clone(), "NetCDF4/HDF5 open error")?;
+    // The fallback header scan and NetCDF reader use offsets relative to the
+    // validated superblock. SourceFile retains the original byte identity.
+    let bytes = &bytes[hdf5_start(bytes).expect("validated HDF5 signature")..];
     let andi_markers = hdf5_andi_ms_markers(&hdf5_file);
     if andi_markers.len() >= ANDI_MS_MIN_MARKERS {
         return Err(Error::InvalidRecord(format!(
@@ -2319,6 +2331,45 @@ fn attr_value(attribute: &NcAttribute) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prepend a 512-byte user block and declare it in the superblock.
+    fn with_user_block(file: &[u8]) -> Vec<u8> {
+        let mut hdf5 = file.to_vec();
+        let base = match hdf5[8] {
+            0 => 24,
+            1 => 28,
+            _ => 12,
+        };
+        hdf5[base..base + 8].copy_from_slice(&512_u64.to_le_bytes());
+        if hdf5[8] >= 2 {
+            let checksum = hdf5_reader::checksum::jenkins_lookup3(&hdf5[..44]);
+            hdf5[44..48].copy_from_slice(&checksum.to_le_bytes());
+        }
+        [vec![0; 512], hdf5].concat()
+    }
+
+    #[test]
+    fn user_blocks_change_neither_records_nor_schema_checks() {
+        let fixture = |path: &str| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+            std::fs::read(root.join(path)).expect("read fixture")
+        };
+        let plain = fixture("microtops/microtops_arc_msm114_2.nc");
+        let expected = crate::open_bytes("a.nc", &plain).expect("plain file");
+        let records = crate::open_bytes("a.nc", &with_user_block(&plain)).expect("user block");
+        assert_eq!(records.len(), expected.len());
+        for (record, expected) in records.iter().zip(&expected) {
+            assert_eq!(
+                format!("{:?}", (&record.signals, &record.metadata)),
+                format!("{:?}", (&expected.signals, &expected.metadata))
+            );
+        }
+
+        // The refusal quotes the strict NetCDF reader, which must get past the user block.
+        let plain = fixture("netcdf/pyrnet_to_l1a_output.nc");
+        let refusal = |bytes: &[u8]| crate::open_bytes("b.nc", bytes).unwrap_err().to_string();
+        assert_eq!(refusal(&with_user_block(&plain)), refusal(&plain));
+    }
 
     #[test]
     fn yaml_parser_tolerates_tabs_and_inline_comments() {

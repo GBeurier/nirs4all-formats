@@ -77,7 +77,32 @@ characters gives one text for each row, without the spaces at its end, and a cel
 texts one for each cell. Other cell arrays, structures, objects (as string arrays), sparse
 matrices and complex numbers have the reason in place of their values. The feature
 `mat-arrays`, part of `fmt-matlab`, is enough. The records above are not made from a file of
-MATLAB 4.
+MATLAB 4. MATLAB 5 through 7.3 report numeric kinds by declared MATLAB class,
+including logical arrays. Compact integer storage of a double keeps its floating
+kind. MATLAB 4 uses the stored type.
+
+## Selected MATLAB 5 structure fields
+
+Rust callers with `fmt-matlab` can request specific fields with
+`read_mat5_struct_fields(bytes, variable, names)`. Unsupported fields and
+variables outside that selection do not prevent decoding. Each field vector
+and each nested `Mat5Field::Cells` array uses MATLAB linear order, with the
+first index varying fastest. Numeric fields use row-major order. For a 2×3
+matrix with rows `1 2 3` and `4 5 6`, the flat cell order is `1 4 2 5 3 6`
+and the flat numeric order is `1 2 3 4 5 6`. Use `cell_at(&[row, column])`
+or `number_at(&[row, column])` for zero-based coordinates. Both return
+`None` on a type, rank or bounds mismatch. Character rows retain leading spaces.
+
+The positional MCOS string mapping is limited to the four SHA-256-pinned
+tomato leaf stress files in [Zenodo 12800065](https://zenodo.org/records/12800065).
+Other MCOS strings are refused. `read_fertigation_dso` accepts the specific
+Wastewater Fertigation 2026 FileWrapper layout and uses the same field order.
+These two functions decode in memory and have no decoded-size parameter.
+
+The Eigenvector CGL reader checks the calibration and test matrices against
+the complete spectra and four properties by sample number. It retains
+`sample_id` and `source_split` and rejects duplicate, absent or inconsistent
+split assignments.
 
 ## Limitations & known gaps
 

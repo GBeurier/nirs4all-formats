@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -377,17 +377,62 @@ pub fn reader_catalog() -> Vec<ReaderCatalogEntry> {
 
 const PROBE_SIZE: usize = 8192;
 
+const HDF5_MAGIC: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
+
+/// Valid user blocks start at 512 bytes and double at each step.
+pub(crate) fn hdf5_start(bytes: &[u8]) -> Option<usize> {
+    std::iter::once(0)
+        .chain(std::iter::successors(Some(512_usize), |n| n.checked_mul(2)))
+        .take_while(|&n| n < bytes.len())
+        .find(|&n| bytes[n..].starts_with(HDF5_MAGIC))
+}
+
+fn container_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ["h5", "hdf5", "adf", "nc", "cdf", "mat"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
+}
+
+fn probe_head<'a>(name: &Path, bytes: &'a [u8]) -> &'a [u8] {
+    if bytes.len() > PROBE_SIZE
+        && container_path(name)
+        && hdf5_start(bytes).is_some_and(|start| start >= PROBE_SIZE)
+    {
+        return HDF5_MAGIC;
+    }
+    &bytes[..bytes.len().min(PROBE_SIZE)]
+}
+
 fn read_probe_head(path: &Path) -> Result<Vec<u8>> {
     let io_error = |source| Error::Io {
         path: path.to_path_buf(),
         source,
     };
     let mut head = Vec::with_capacity(PROBE_SIZE);
-    File::open(path)
-        .map_err(io_error)?
+    let mut file = File::open(path).map_err(io_error)?;
+    file.by_ref()
         .take(PROBE_SIZE as u64)
         .read_to_end(&mut head)
         .map_err(io_error)?;
+    // Probe only eight bytes per additional legal offset. Decoding still uses
+    // the complete file and checks the declared superblock base address.
+    if head.len() == PROBE_SIZE && container_path(path) && hdf5_start(&head).is_none() {
+        let len = file.metadata().map_err(io_error)?.len();
+        for offset in std::iter::successors(Some(PROBE_SIZE as u64), |n| n.checked_mul(2))
+            .take_while(|&n| n <= len.saturating_sub(8))
+        {
+            file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+            let mut signature = [0; 8];
+            file.read_exact(&mut signature).map_err(io_error)?;
+            if &signature == HDF5_MAGIC {
+                return Ok(signature.to_vec());
+            }
+        }
+    }
     Ok(head)
 }
 
@@ -412,7 +457,8 @@ fn select_reader(
         })
 }
 
-/// Probe up to the first 8,192 bytes and return candidates ordered by descending
+/// Probe the first 8,192 bytes and possible HDF5 signatures after a user block.
+/// Return candidates ordered by descending
 /// confidence, then by ascending format name and registry order.
 pub fn probe_path(path: impl AsRef<Path>) -> Result<Vec<FormatProbe>> {
     let path = path.as_ref();
@@ -421,12 +467,12 @@ pub fn probe_path(path: impl AsRef<Path>) -> Result<Vec<FormatProbe>> {
     Ok(probes)
 }
 
-/// Probe up to the first 8,192 in-memory bytes, without resolving companions.
+/// Probe the same offsets in memory without resolving companions.
 /// The supplied name is used for format hints. Candidates have the same ordering
 /// as in [`probe_path`].
 pub fn probe_bytes(name: impl AsRef<Path>, bytes: &[u8]) -> Vec<FormatProbe> {
     let name = name.as_ref();
-    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let head = probe_head(name, bytes);
     let sidecars: Arc<dyn SidecarResolver> = Arc::new(NoSidecars);
     let mut probes = collect_probes(name, |reader| {
         reader.sniff_with_sidecars(head, name, &sidecars)
@@ -495,7 +541,7 @@ pub fn open_with_sidecars_and_options(
     options: &ReadOptions,
 ) -> Result<Vec<SpectralRecord>> {
     let name = name.as_ref();
-    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let head = probe_head(name, bytes);
     let reader = select_reader(name, |reader| {
         reader.sniff_with_sidecars(head, name, &sidecars)
     })?;
@@ -505,7 +551,7 @@ pub fn open_with_sidecars_and_options(
 /// Return format-owned sidecar declarations for a named in-memory payload.
 pub fn sidecar_requirements(name: impl AsRef<Path>, bytes: &[u8]) -> Vec<SidecarRequirement> {
     let name_ref = name.as_ref();
-    let head = &bytes[..bytes.len().min(PROBE_SIZE)];
+    let head = probe_head(name_ref, bytes);
     let registry = READERS;
     let sidecars: Arc<dyn SidecarResolver> = Arc::new(NoSidecars);
     let definite_readers = registry
@@ -573,6 +619,37 @@ fn collect_probes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_checks_large_hdf5_user_blocks_on_disk_and_in_memory() {
+        for ext in ["h5", "nc"] {
+            for offset in [512, 8192, 16384, 16385] {
+                let file = tempfile::Builder::new()
+                    .suffix(&format!(".{ext}"))
+                    .tempfile()
+                    .unwrap();
+                let mut bytes = vec![0; offset];
+                bytes.extend_from_slice(HDF5_MAGIC);
+                std::fs::write(file.path(), &bytes).unwrap();
+                let is_hdf = |p: &FormatProbe| {
+                    matches!(
+                        p.format.as_str(),
+                        "hdf5-nirs-container" | "netcdf-container" | "HDF5/netCDF"
+                    )
+                };
+                for probes in [
+                    probe_path(file.path()).unwrap(),
+                    probe_bytes(file.path(), &bytes),
+                ] {
+                    assert_eq!(
+                        probes.iter().any(is_hdf),
+                        offset.is_power_of_two(),
+                        "{ext} at {offset}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn path_probe_reads_only_the_first_8192_bytes() {

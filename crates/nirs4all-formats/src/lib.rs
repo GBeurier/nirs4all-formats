@@ -6,6 +6,7 @@
 mod multimodal;
 #[cfg(feature = "fmt-matlab")]
 mod ohpl;
+#[cfg(feature = "fmt-raster")]
 mod raster_cells;
 mod readers;
 mod registry;
@@ -17,6 +18,14 @@ mod writers;
 mod xls_cells;
 mod xlsx_cells;
 
+/// Input buffer accepted by [parquet_batches].
+#[cfg(feature = "fmt-parquet")]
+pub use bytes::Bytes as ParquetBytes;
+#[cfg(any(feature = "fmt-hdf5", feature = "mat-arrays"))]
+pub use hdf5_reader::Hdf5File;
+#[cfg(feature = "fmt-parquet")]
+pub use parquet::arrow::arrow_reader::ParquetRecordBatchReader;
+#[cfg(feature = "fmt-raster")]
 pub use raster_cells::{read_cubert_tiff, read_gray8_raster, CubertTiff, Gray8Raster};
 #[cfg(feature = "fmt-parquet")]
 pub use readers::parquet_batches;
@@ -67,4 +76,4 @@ pub use writers::{
     WriteOptions, WriteOutput, WriterCatalogEntry, WriterMaturity, WrittenFile, CONVERSIONS_KEY,
 };
 pub use xls_cells::{read_xls_sheets, XlsCell, XlsSheet};
-pub use xlsx_cells::{decode_xlsx_cells, visit_xlsx_cells};
+pub use xlsx_cells::{decode_xlsx_cells, visit_xlsx_cells, visit_xlsx_cells_with_fill, XlsxFill};

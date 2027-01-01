@@ -16,17 +16,7 @@ use hdf5_reader::{
 };
 use nirs4all_formats_core::{Error, Result, SidecarResolver};
 
-const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
-
-/// HDF5 allows a user block before its signature at powers of two from 512 onward.
-pub(super) fn hdf5_start(bytes: &[u8]) -> Option<usize> {
-    std::iter::once(0)
-        .chain(std::iter::successors(Some(512_usize), |offset| {
-            offset.checked_mul(2)
-        }))
-        .take_while(|&offset| offset < bytes.len())
-        .find(|&offset| bytes[offset..].starts_with(HDF5_MAGIC))
-}
+pub(super) use crate::registry::hdf5_start;
 
 fn into_invalid(format: &str, error: impl std::fmt::Display) -> Error {
     Error::InvalidRecord(format!("{format}: {error}"))
@@ -64,8 +54,9 @@ pub(super) fn open_hdf5<'a>(
         .map_err(|error| into_invalid(format_tag, error))
 }
 
-fn open_container(bytes: Cow<'_, [u8]>, options: OpenOptions) -> Hdf5Result<Hdf5File> {
-    let start = hdf5_start(&bytes).ok_or(Hdf5Error::InvalidMagic)?;
+/// The offset of the superblock, once its declared base address confirms it.
+pub(super) fn hdf5_origin(bytes: &[u8]) -> Hdf5Result<usize> {
+    let start = hdf5_start(bytes).ok_or(Hdf5Error::InvalidMagic)?;
     let superblock = Superblock::parse(&mut Cursor::new(&bytes[start..]))?;
     if superblock.base_address != start as u64 {
         return Err(Hdf5Error::InvalidData(format!(
@@ -73,7 +64,11 @@ fn open_container(bytes: Cow<'_, [u8]>, options: OpenOptions) -> Hdf5Result<Hdf5
             superblock.base_address,
         )));
     }
+    Ok(start)
+}
 
+fn open_container(bytes: Cow<'_, [u8]>, options: OpenOptions) -> Hdf5Result<Hdf5File> {
+    let start = hdf5_origin(&bytes)?;
     // The pinned decoder indexes its storage directly with relative HDF5
     // addresses. Supply storage that starts at the validated address origin.
     match bytes {

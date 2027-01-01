@@ -173,6 +173,59 @@ impl Write for BoundedBuffer {
 mod tests {
     use super::*;
 
+    fn xdr_words(bytes: &mut Vec<u8>, values: &[u32]) {
+        for value in values {
+            bytes.extend(value.to_be_bytes());
+        }
+    }
+
+    fn xdr_text(bytes: &mut Vec<u8>, text: &str) {
+        xdr_words(bytes, &[9, text.len() as u32]); // CHARSXP and byte length
+        bytes.extend(text.as_bytes());
+    }
+
+    fn xdr_tag(bytes: &mut Vec<u8>, text: &str) {
+        xdr_words(bytes, &[2 | 1 << 10, 1]); // Tagged LISTSXP, followed by SYMSXP
+        xdr_text(bytes, text);
+    }
+
+    fn xdr_matrix(bytes: &mut Vec<u8>, rows: u32, cols: u32, values: &[f64]) {
+        xdr_words(bytes, &[14 | 1 << 9, rows * cols]); // REALSXP with attributes
+        for value in values {
+            bytes.extend(value.to_be_bytes());
+        }
+        xdr_tag(bytes, "dim");
+        xdr_words(bytes, &[13, 2, rows, cols, 254]); // INTSXP dimensions, NILVALUE_SXP
+    }
+
+    #[test]
+    fn workspace_preserves_sample_order_across_column_major_matrices() {
+        let mut bytes = RDX2.to_vec();
+        xdr_words(&mut bytes, &[2, 0x0004_0200, 0x0002_0300]);
+        xdr_tag(&mut bytes, "soil");
+        xdr_words(&mut bytes, &[19 | 1 << 9, 2]); // VECSXP with attributes
+        xdr_matrix(&mut bytes, 2, 3, &[11., 21., 12., 22., 13., 23.]);
+        xdr_matrix(&mut bytes, 2, 2, &[101., 201., 102., 202.]);
+        xdr_tag(&mut bytes, "names");
+        xdr_words(&mut bytes, &[16, 2]); // STRSXP
+        xdr_text(&mut bytes, "x");
+        xdr_text(&mut bytes, "som");
+        xdr_words(&mut bytes, &[254, 254]); // End attributes and workspace pairlists
+
+        let mut compressed = Vec::new();
+        lzma_rs::xz_compress(&mut Cursor::new(&bytes), &mut compressed).unwrap();
+        for input in [&bytes, &compressed] {
+            let blocks = read_ohpl_workspace("soil", input, bytes.len()).unwrap();
+            let [block] = blocks.as_slice() else {
+                panic!("expected one soil block")
+            };
+            assert_eq!(block.partition, "");
+            assert_eq!((block.rows, block.bands, block.references), (2, 3, 2));
+            assert_eq!(block.spectra, [11., 12., 13., 21., 22., 23.]);
+            assert_eq!(block.targets, [101., 102., 201., 202.]);
+        }
+    }
+
     #[test]
     fn workspace_limit_applies_before_rdx_parsing_even_with_compression() {
         let mut compressed = vec![];

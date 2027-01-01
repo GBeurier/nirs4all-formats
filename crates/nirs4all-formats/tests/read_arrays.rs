@@ -217,8 +217,8 @@ mod matlab {
         let rows = [1, 2, 3, 4, 5, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0].map(f64::from);
         for (name, kind) in [
             ("testmulti_4.2c_SOL2.mat", NumberKind::Float),
-            // MATLAB 7 stores small whole numbers in one byte.
-            ("testmulti_7.4_GLNX86.mat", NumberKind::Integer),
+            // The declared double class survives compact one-byte storage.
+            ("testmulti_7.4_GLNX86.mat", NumberKind::Float),
         ] {
             let file = fixture(name);
             assert_eq!((file.format, file.arrays.len()), (ArrayFormat::Mat, 2));

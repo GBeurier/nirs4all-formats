@@ -504,7 +504,8 @@
    "partial": 0,
    "planned": 0,
    "blocked": 0,
-   "status": "targeted"
+   "status": "targeted",
+   "access": "rust"
   },
   {
    "name": "WinSpec SPE",
