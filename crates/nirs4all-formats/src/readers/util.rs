@@ -392,20 +392,26 @@ pub fn signal_type_from_label(label: &str) -> SignalType {
     }
 }
 
+pub(super) const INVERSE_CM: [&str; 6] = ["cm-1", "cm^-1", "cm**-1", "1/cm", "cm⁻¹", "cm−1"];
+
+pub(super) fn is_micrometer_unit(token: &str) -> bool {
+    matches!(
+        token,
+        "um" | "µm"
+            | "μm"
+            | "micrometer"
+            | "micrometers"
+            | "micrometre"
+            | "micrometres"
+            | "micron"
+            | "microns"
+    )
+}
+
 pub(super) fn label_has_micrometer_unit(label: &str) -> bool {
-    label.split(|ch: char| !ch.is_alphabetic()).any(|token| {
-        matches!(
-            token,
-            "um" | "µm"
-                | "μm"
-                | "micrometer"
-                | "micrometers"
-                | "micrometre"
-                | "micrometres"
-                | "micron"
-                | "microns"
-        )
-    })
+    label
+        .split(|ch: char| !ch.is_alphabetic())
+        .any(is_micrometer_unit)
 }
 
 #[cfg(feature = "fmt-hdf5")]
@@ -417,7 +423,7 @@ pub(super) fn axis_kind_from_label(name: &str, unit: Option<&str>) -> AxisKind {
     if compact_name.contains("wavenumber")
         || compact_name == "wn"
         || compact_name.starts_with("wncm")
-        || ["cm-1", "cm^-1", "cm**-1", "1/cm", "cm⁻¹", "cm−1"]
+        || INVERSE_CM
             .iter()
             .any(|spelling| compact_unit.contains(spelling))
     {

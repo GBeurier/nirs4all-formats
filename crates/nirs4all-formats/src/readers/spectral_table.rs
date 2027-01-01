@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 
 use crate::readers::csv_like::flag_gaps;
 use crate::readers::util::{
-    check_data_fields, detect_delimiter, drop_extra_empty_fields, label_has_micrometer_unit,
-    normalize_key, parse_number, read_bytes, record_from_signals, safe_signal_name,
-    signal_type_from_label, split_fields, text_lossy_from_bytes,
+    check_data_fields, detect_delimiter, drop_extra_empty_fields, is_micrometer_unit,
+    label_has_micrometer_unit, normalize_key, parse_number, read_bytes, record_from_signals,
+    safe_signal_name, signal_type_from_label, split_fields, text_lossy_from_bytes, INVERSE_CM,
 };
 use crate::Reader;
 
@@ -241,6 +241,15 @@ fn parse_spectral_table_text(text: &str, probe: bool) -> Result<ParsedTable> {
         .or_else(|| metadata_value(&layout.metadata_pairs, "x_units"))
         .or_else(|| metadata_value(&layout.metadata_pairs, "xaxisunit"));
     let axis_unit = infer_axis_unit(axis_header, axis_unit_hint, &axis);
+    if !probe
+        && axis_unit == "index"
+        && (axis_header.to_ascii_lowercase().starts_with("wavelength")
+            || axis_header.to_ascii_lowercase().starts_with("wavenumber"))
+    {
+        return Err(Error::InvalidRecord(format!(
+            "unsupported spectral axis unit in {axis_header:?} with unit hint {axis_unit_hint:?}"
+        )));
+    }
     let axis_kind = infer_axis_kind(axis_header, &axis_unit);
 
     let parsed_columns = columns
@@ -625,13 +634,37 @@ fn build_metadata(
     metadata
 }
 
+/// Parse the entire unit of a named axis. Matching individual words would
+/// turn e.g. inverse micrometres into a length and corrupt conversions.
+fn declared_length_unit(lower: &str) -> Option<&'static str> {
+    let (name, suffix) = lower.split_once([' ', '_', '-', '[', '(', '/'])?;
+    let unit = suffix.trim_matches([' ', '[', ']', '(', ')', '/']);
+    match name {
+        "wavenumber" | "wavenumbers" => Some(if INVERSE_CM.contains(&unit) {
+            "cm-1"
+        } else {
+            "index"
+        }),
+        "wavelength" | "wavelengths" => Some(match unit {
+            "nm" | "nanometer" | "nanometers" | "nanometre" | "nanometres" => "nm",
+            token if is_micrometer_unit(token) => "um",
+            _ => "index",
+        }),
+        _ => None,
+    }
+}
+
 fn infer_axis_unit(header: &str, unit_hint: Option<&str>, axis: &[f64]) -> String {
     let combined = format!("{} {}", header, unit_hint.unwrap_or_default()).to_ascii_lowercase();
-    if combined.contains("cm-1")
-        || combined.contains("cm^-1")
-        || combined.contains("1/cm")
-        || (combined.contains("wavenumber") && (!axis.is_empty() || bare_axis_label(header)))
-    {
+    if let Some(unit) = declared_length_unit(&header.trim().to_ascii_lowercase()) {
+        return unit.to_string();
+    }
+    if unit_hint.is_some_and(|unit| !unit.trim().is_empty()) {
+        if let Some(unit) = declared_length_unit(&combined) {
+            return unit.to_string();
+        }
+    }
+    if INVERSE_CM.iter().any(|unit| combined.contains(unit)) || combined.contains("wavenumber") {
         "cm-1".to_string()
     } else if combined.contains("nanometer")
         || combined.contains("nanometre")
@@ -848,6 +881,9 @@ fn bare_axis_label(label: &str) -> bool {
 }
 
 fn explicit_axis_label(lower: &str) -> bool {
+    if declared_length_unit(lower).is_some() {
+        return true;
+    }
     if let Some((_, suffix)) = lower.split_once(' ') {
         if !suffix.starts_with(['[', '(']) && unit_score(suffix) == 0 {
             return false;
@@ -859,14 +895,12 @@ fn explicit_axis_label(lower: &str) -> bool {
         .unwrap_or_default();
     bare_axis_label(name)
         || matches!(name, "hz" | "khz" | "mhz" | "ghz" | "thz")
-        || lower.contains("cm-1")
-        || lower.contains("cm^-1")
-        || lower.contains("1/cm")
+        || INVERSE_CM.iter().any(|unit| lower.contains(unit))
 }
 
 fn unit_score(value: &str) -> u8 {
     let lower = value.to_ascii_lowercase();
-    if lower.contains("cm-1")
+    if INVERSE_CM.iter().any(|unit| lower.contains(unit))
         || lower.contains("nm")
         || label_has_micrometer_unit(&lower)
         || lower.contains("ev")

@@ -91,6 +91,7 @@ fn numeric_corner_requires_direction_and_accepts_text_samples() {
 #[test]
 fn matrix_corners_respect_explicit_micrometers_and_refuse_unknown_units() {
     for suffix in [
+        "-um",
         " (um)",
         " [um]",
         "/um",
@@ -107,9 +108,26 @@ fn matrix_corners_respect_explicit_micrometers_and_refuse_unknown_units() {
         assert_eq!(axis.values, [1.0, 1.1, 1.2]);
         assert_eq!(rows[1].metadata["sample_id"], "S2");
     }
-    for label in ["Wavelength (pm)", "Wavenumber (1/m)"] {
+    for spelling in ["cm-1", "cm^-1", "cm**-1", "1/cm", "cm⁻¹", "cm−1"] {
+        let input = format!("Wavenumber ({spelling}),4000,3996,3992\nS1,1,2,3\nS2,4,5,6\n");
+        let rows = open_bytes("x.csv", input.as_bytes()).unwrap();
+        let axis = &rows[0].signals["signal"].axis;
+        assert_eq!(axis.kind, AxisKind::Wavenumber);
+        assert_eq!(axis.unit, "cm-1");
+    }
+    for label in [
+        "Wavelength (pm)",
+        "Wavelength Å",
+        "Wavenumber (1/m)",
+        "Wavenumber (1/um)",
+        "Wavenumber (µm⁻¹)",
+        "Wavenumber (nm-1)",
+        "Wavelength (um-1)",
+    ] {
         let input = format!("{label},1.0,1.1,1.2\nS1,0.1,0.2,0.3\nS2,0.4,0.5,0.6\n");
         assert!(open_bytes("x.csv", input.as_bytes()).is_err(), "{label}");
+        let rows = format!("{label},Reflectance\n1.0,0.1\n1.1,0.2\n");
+        assert!(open_bytes("x.csv", rows.as_bytes()).is_err(), "{label}");
     }
 }
 

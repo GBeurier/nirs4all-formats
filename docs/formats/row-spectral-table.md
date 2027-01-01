@@ -36,7 +36,9 @@ first column as the axis. A bare heading such as `Wavelength` with ordered
 numeric band labels is ambiguous. Supply an axis unit or rename the first
 heading to `sample_id` for a wavelength matrix in nm. Matrix corners such
 as `Wavelength (um)`, `Wavelength [μm]` and `Wavelength/µm` keep their
-micrometre coordinates. An unknown bracketed wavelength unit is refused.
+micrometre coordinates. Wavenumber units support `cm-1`, `cm^-1`, `cm**-1`,
+`1/cm`, `cm⁻¹` and `cm−1`. Unsupported named units such as `Wavenumber (1/um)`
+are refused to avoid treating inverse length as length.
 Quoted fields can
 contain delimiters and doubled double quotes on one physical line.
 
