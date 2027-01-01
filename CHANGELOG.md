@@ -6,6 +6,10 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## Unreleased
 
+- Add Rust readers for SGSpecDB libraries, BIFF worksheets, grayscale BMP/JPEG images and Cubert TIFF cubes with native wavelengths.
+- Expose selected MATLAB structure fields, nested cells and supported MCOS string and FileWrapper layouts. Read the named OHPL RDX2 matrix workspaces without a language runtime.
+- Decode equal-length univariate classification files in the TimeSeries archive format. Preserve class order and explicit missing markers.
+
 ## [0.7.0] - 2026-12-31
 
 - Decode WinSpec SPE 2.2 LF-785 single-row counts and Anasys AXZ Tap IR amplitude spectra in the Rust registry.

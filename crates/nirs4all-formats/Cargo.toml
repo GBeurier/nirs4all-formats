@@ -38,6 +38,7 @@ chrono = { version = "0.4", default-features = false, optional = true, features 
 cfb = "0.16.0"
 flate2 = "1.1.5"
 hdf5-reader = { package = "nirs4all-hdf5-reader", version = "=0.9.3-nirs4all.2", path = "../../vendor/hdf5-reader", default-features = false, optional = true }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg"] }
 matfile = { version = "0.5.0", optional = true }
 netcdf-reader = { package = "nirs4all-netcdf-reader", version = "=0.9.3-nirs4all.2", path = "../../vendor/netcdf-reader", optional = true }
 parquet = { version = "60.1.0", optional = true, default-features = false, features = ["arrow", "snap", "zstd"] }

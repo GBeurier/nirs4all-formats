@@ -110,3 +110,5 @@ pub use hdf5_helpers::open_hdf5_bytes;
 
 #[cfg(feature = "fmt-parquet")]
 pub use self::parquet::parquet_batches;
+#[cfg(feature = "fmt-matlab")]
+pub use matlab::{read_fertigation_dso, read_mat5_struct_fields, Mat5Field, Mat5StructFields};

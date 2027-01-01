@@ -1508,6 +1508,7 @@ impl Mat5Numeric {
 }
 
 struct Mat5Cell {
+    shape: Vec<usize>,
     name: String,
     elements: Vec<Mat5Value>,
 }
@@ -1521,6 +1522,7 @@ enum Mat5Value {
     },
     Cell(Mat5Cell),
     Struct {
+        shape: Vec<usize>,
         name: String,
         fields: BTreeMap<String, Vec<Mat5Value>>,
     },
@@ -1530,6 +1532,10 @@ enum Mat5Value {
         name: String,
         dims: Vec<usize>,
         error: String,
+    },
+    McosString {
+        name: String,
+        object_index: usize,
     },
     Empty,
 }
@@ -1541,6 +1547,7 @@ impl Mat5Value {
             Self::Char { name, .. } => Some(name),
             Self::Cell(value) => Some(&value.name),
             Self::Struct { name, .. } | Self::Inexact { name, .. } => Some(name),
+            Self::McosString { name, .. } => Some(name),
             Self::Empty => None,
         }
     }
@@ -1644,6 +1651,9 @@ fn parse_mat5_matrix(bytes: &[u8], endian: Mat5Endian) -> Result<Mat5Value> {
             "MATLAB structured mapper does not support complex arrays".into(),
         ));
     }
+    if flag_word & 0xff == 17 {
+        return parse_mcos_string_reference(bytes, &mut cursor, endian);
+    }
     let class = Mat5ArrayClass::from_u32(flag_word & 0xff)?;
     let dims = read_mat5_dims(bytes, &mut cursor, endian)?;
     let name = read_mat5_name(bytes, &mut cursor, endian)?;
@@ -1712,7 +1722,11 @@ fn parse_mat5_struct_like(
         }
     }
 
-    Ok(Mat5Value::Struct { name, fields })
+    Ok(Mat5Value::Struct {
+        name,
+        shape: dims,
+        fields,
+    })
 }
 
 fn parse_mat5_cell(
@@ -1732,7 +1746,11 @@ fn parse_mat5_cell(
             elements.push(Mat5Value::Empty);
         }
     }
-    Ok(Mat5Value::Cell(Mat5Cell { name, elements }))
+    Ok(Mat5Value::Cell(Mat5Cell {
+        name,
+        shape: dims,
+        elements,
+    }))
 }
 
 fn parse_mat5_char(
@@ -1796,5 +1814,399 @@ fn read_mat5_named_text(bytes: &[u8], cursor: &mut usize, endian: Mat5Endian) ->
         _ => Err(Error::InvalidRecord(
             "MATLAB v5 object class name is invalid".to_string(),
         )),
+    }
+}
+
+/// Selected fields from a named MATLAB v5 structure array.
+///
+/// Field cells follow the structure elements in MATLAB linear order. Numeric
+/// payloads within each field cell use row-major order.
+#[derive(Debug)]
+pub struct Mat5StructFields {
+    pub shape: Vec<usize>,
+    pub fields: BTreeMap<String, Vec<Mat5Field>>,
+}
+
+/// A numeric array, character array, or absent cell in a MATLAB structure.
+#[derive(Debug, PartialEq)]
+pub enum Mat5Field {
+    Numbers {
+        shape: Vec<usize>,
+        values: Vec<f64>,
+    },
+    TextRows(Vec<String>),
+    Cells {
+        shape: Vec<usize>,
+        values: Vec<Mat5Field>,
+    },
+    Empty,
+}
+
+/// Decode selected numeric, text, and cell fields of a named MATLAB v5 structure.
+pub fn read_mat5_struct_fields(
+    bytes: &[u8],
+    variable: &str,
+    names: &[&str],
+) -> Result<Mat5StructFields> {
+    let mut document = Mat5Document::parse(bytes)?;
+    let Some(Mat5Value::Struct {
+        shape, mut fields, ..
+    }) = document.values.remove(variable)
+    else {
+        return Err(Error::InvalidRecord(format!(
+            "Expected MATLAB structure {variable:?}"
+        )));
+    };
+    let count = dims_product(&shape)?;
+    let mut selected = BTreeMap::new();
+    let mut mcos_strings = None;
+    for &name in names {
+        let values = fields.remove(name).ok_or_else(|| {
+            Error::InvalidRecord(format!(
+                "Missing or repeated MATLAB field {variable}.{name}"
+            ))
+        })?;
+        if values.len() != count {
+            return Err(Error::InvalidRecord(format!(
+                "Invalid size of MATLAB field {variable}.{name}"
+            )));
+        }
+        let values = values
+            .into_iter()
+            .map(|value| {
+                let Mat5Value::McosString { object_index, .. } = value else {
+                    return convert_field(value, name);
+                };
+                if mcos_strings.is_none() {
+                    mcos_strings = Some(mcos_string_workspace(&mut document)?);
+                }
+                mcos_strings
+                    .as_ref()
+                    .and_then(|arrays| arrays.get(object_index - 1))
+                    .cloned()
+                    .map(Mat5Field::TextRows)
+                    .ok_or_else(|| Error::InvalidRecord("Missing MATLAB MCOS string array".into()))
+            })
+            .collect::<Result<_>>()?;
+        selected.insert(name.to_string(), values);
+    }
+    Ok(Mat5StructFields {
+        shape,
+        fields: selected,
+    })
+}
+
+fn convert_field(value: Mat5Value, name: &str) -> Result<Mat5Field> {
+    match value {
+        Mat5Value::Numeric(Mat5Numeric { dims, values, .. }) => {
+            if values.len() != dims_product(&dims)? {
+                return Err(Error::InvalidRecord(format!(
+                    "Invalid dimensions in MATLAB field {name}"
+                )));
+            }
+            Ok(Mat5Field::Numbers {
+                values: super::arrays::row_by_row(values, &dims),
+                shape: dims,
+            })
+        }
+        Mat5Value::Char { rows, .. } => Ok(Mat5Field::TextRows(rows)),
+        Mat5Value::Cell(Mat5Cell {
+            shape, elements, ..
+        }) => {
+            let values = elements
+                .into_iter()
+                .map(|value| convert_field(value, name))
+                .collect::<Result<_>>()?;
+            Ok(Mat5Field::Cells { shape, values })
+        }
+        Mat5Value::Empty => Ok(Mat5Field::Empty),
+        Mat5Value::Inexact { error, .. } => Err(Error::InvalidRecord(error)),
+        _ => Err(Error::InvalidRecord(format!(
+            "Unsupported MATLAB field {name}"
+        ))),
+    }
+}
+
+/// Open the data-only FileWrapper layout of the Wastewater Fertigation 2026 DSO.
+/// This named profile exposes the same data fields as classical MATLAB DSO files.
+pub fn read_fertigation_dso(bytes: &[u8]) -> Result<BTreeMap<String, Mat5Field>> {
+    let invalid =
+        || Error::InvalidRecord("Unexpected MATLAB fertigation FileWrapper layout".into());
+    let (endian, content) = mat5_content(bytes)?;
+    if !matches!(endian, Mat5Endian::Little) {
+        return Err(invalid());
+    }
+    let mut declared_dataset = false;
+    let mut fields = None;
+    let inflate = |data: &[u8]| {
+        let mut decoded = Vec::new();
+        ZlibDecoder::new(data)
+            .read_to_end(&mut decoded)
+            .map_err(|error| {
+                Error::InvalidRecord(format!("MATLAB v5 zlib decode error: {error}"))
+            })?;
+        Ok(decoded)
+    };
+    each_mat5_matrix(content, endian, &inflate, &mut |data| {
+        let mut cursor = 0;
+        match read_mat5_flags(data, &mut cursor, endian)? & 0xff {
+            17 => {
+                let name = read_mat5_name(data, &mut cursor, endian)?;
+                let technology = read_mat5_name(data, &mut cursor, endian)?;
+                let class = read_mat5_name(data, &mut cursor, endian)?;
+                if declared_dataset
+                    || name != "Wastewater_fertigation_2026"
+                    || technology != "MCOS"
+                    || class != "dataset"
+                {
+                    return Err(invalid());
+                }
+                declared_dataset = true;
+            }
+            9 => {
+                let shape = read_mat5_dims(data, &mut cursor, endian)?;
+                let name = read_mat5_name(data, &mut cursor, endian)?;
+                let (tag, workspace) = read_mat5_subelement(data, &mut cursor, endian)?;
+                if fields.is_some()
+                    || !name.is_empty()
+                    || tag.data_type != Mat5DataType::UInt8
+                    || shape != [1, workspace.len()]
+                    || !workspace.starts_with(b"\0\x01IM\0\0\0\0")
+                {
+                    return Err(invalid());
+                }
+                fields = Some(fertigation_workspace(&workspace[8..], endian)?);
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    })?;
+    if !declared_dataset {
+        return Err(invalid());
+    }
+    fields.ok_or_else(invalid)
+}
+
+fn fertigation_workspace(
+    workspace: &[u8],
+    endian: Mat5Endian,
+) -> Result<BTreeMap<String, Mat5Field>> {
+    let invalid = || Error::InvalidRecord("Invalid fertigation dataset workspace".into());
+    let object = mcos_file_wrapper(workspace, endian)?;
+    let mut cursor = 0;
+    if read_mat5_flags(object, &mut cursor, endian)? & 0xff != 1
+        || dims_product(&read_mat5_dims(object, &mut cursor, endian)?)? != 20
+        || !read_mat5_name(object, &mut cursor, endian)?.is_empty()
+    {
+        return Err(invalid());
+    }
+    let mut fields = BTreeMap::new();
+    for index in 0..20 {
+        let data = matrix(object, &mut cursor, endian)?;
+        let name = match index {
+            4 => "data",
+            5 => "label",
+            6 => "axisscale",
+            7 => "class",
+            11 => "classlookup",
+            _ => continue,
+        };
+        let value = parse_mat5_matrix(data, endian)?;
+        fields.insert(name.to_string(), convert_field(value, name)?);
+    }
+    Ok(fields)
+}
+
+fn matrix<'a>(data: &'a [u8], cursor: &mut usize, endian: Mat5Endian) -> Result<&'a [u8]> {
+    let (tag, payload) = read_mat5_subelement(data, cursor, endian)?;
+    if tag.data_type != Mat5DataType::Matrix {
+        return Err(Error::InvalidRecord(
+            "Expected a MATLAB matrix in the MCOS workspace".into(),
+        ));
+    }
+    Ok(payload)
+}
+
+fn mcos_file_wrapper(workspace: &[u8], endian: Mat5Endian) -> Result<&[u8]> {
+    let invalid = || Error::InvalidRecord("Invalid MATLAB MCOS FileWrapper workspace".into());
+    let wrapper = matrix(workspace, &mut 0, endian)?;
+    let mut cursor = 0;
+    let class = read_mat5_flags(wrapper, &mut cursor, endian)? & 0xff;
+    let shape = read_mat5_dims(wrapper, &mut cursor, endian)?;
+    let name = read_mat5_name(wrapper, &mut cursor, endian)?;
+    let (_, width) = read_mat5_subelement(wrapper, &mut cursor, endian)?;
+    let (_, fields) = read_mat5_subelement(wrapper, &mut cursor, endian)?;
+    if class != 2
+        || shape != [1, 1]
+        || !name.is_empty()
+        || width != [5, 0, 0, 0]
+        || fields != b"MCOS\0"
+    {
+        return Err(invalid());
+    }
+    let opaque = matrix(wrapper, &mut cursor, endian)?;
+    let mut cursor = 0;
+    if read_mat5_flags(opaque, &mut cursor, endian)? & 0xff != 17
+        || !read_mat5_name(opaque, &mut cursor, endian)?.is_empty()
+        || read_mat5_name(opaque, &mut cursor, endian)? != "MCOS"
+        || read_mat5_name(opaque, &mut cursor, endian)? != "FileWrapper__"
+    {
+        return Err(invalid());
+    }
+    matrix(opaque, &mut cursor, endian)
+}
+
+fn parse_mcos_string_reference(
+    bytes: &[u8],
+    cursor: &mut usize,
+    endian: Mat5Endian,
+) -> Result<Mat5Value> {
+    let invalid = || Error::InvalidRecord("Unsupported MATLAB MCOS object reference".into());
+    let name = read_mat5_name(bytes, cursor, endian)?;
+    if read_mat5_name(bytes, cursor, endian)? != "MCOS"
+        || read_mat5_name(bytes, cursor, endian)? != "string"
+    {
+        return Err(invalid());
+    }
+    let payload = matrix(bytes, cursor, endian)?;
+    let Mat5Value::Numeric(reference) = parse_mat5_matrix(payload, endian)? else {
+        return Err(invalid());
+    };
+    let &[magic, layout, rows, cols, index, class] = reference.values.as_slice() else {
+        return Err(invalid());
+    };
+    if magic != f64::from(0xDD00_0000u32)
+        || layout != 2.0
+        || rows != 1.0
+        || cols != 1.0
+        || class != 1.0
+        || !(1.0..=6.0).contains(&index)
+        || index.fract() != 0.0
+    {
+        return Err(invalid());
+    }
+    Ok(Mat5Value::McosString {
+        name,
+        object_index: index as usize,
+    })
+}
+
+fn mcos_string_workspace(document: &mut Mat5Document) -> Result<Vec<Vec<String>>> {
+    let invalid = || Error::InvalidRecord("Unsupported MATLAB MCOS string workspace".into());
+    let Some(Mat5Value::Numeric(workspace)) = document.values.remove("") else {
+        return Err(invalid());
+    };
+    // These workspaces store opaque references and their backing arrays separately.
+    let bytes = workspace
+        .values
+        .into_iter()
+        .map(|value| {
+            let byte = value as u8;
+            if f64::from(byte) == value {
+                Ok(byte)
+            } else {
+                Err(invalid())
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let payload = bytes
+        .strip_prefix(b"\0\x01IM\0\0\0\0")
+        .ok_or_else(invalid)?;
+    let endian = Mat5Endian::Little;
+    let envelope = mcos_file_wrapper(payload, endian)?;
+    let mut cursor = 0;
+    if read_mat5_flags(envelope, &mut cursor, endian)? & 0xff != 1
+        || read_mat5_dims(envelope, &mut cursor, endian)? != [11, 1]
+        || !read_mat5_name(envelope, &mut cursor, endian)?.is_empty()
+    {
+        return Err(invalid());
+    }
+    let metadata = matrix(envelope, &mut cursor, endian)?;
+    // The class names identify this data-only string layout.
+    if !metadata
+        .windows(b"string\0".len())
+        .any(|bytes| bytes == b"string\0")
+        || !metadata
+            .windows(b"any\0".len())
+            .any(|bytes| bytes == b"any\0")
+        || !matrix(envelope, &mut cursor, endian)?.is_empty()
+    {
+        return Err(invalid());
+    }
+    let mut strings = Vec::new();
+    for _ in 0..6 {
+        let array = matrix(envelope, &mut cursor, endian)?;
+        let mut cursor = 0;
+        if read_mat5_flags(array, &mut cursor, endian)? & 0xff != 15 {
+            return Err(invalid());
+        }
+        let shape = read_mat5_dims(array, &mut cursor, endian)?;
+        if !read_mat5_name(array, &mut cursor, endian)?.is_empty() {
+            return Err(invalid());
+        }
+        let (tag, data) = read_mat5_subelement(array, &mut cursor, endian)?;
+        if tag.data_type != Mat5DataType::UInt64
+            || dims_product(&shape)?.checked_mul(8) != Some(data.len())
+        {
+            return Err(invalid());
+        }
+        strings.push(decode_mcos_string_data(data)?);
+    }
+    Ok(strings)
+}
+
+fn decode_mcos_string_data(bytes: &[u8]) -> Result<Vec<String>> {
+    let invalid = || Error::InvalidRecord("Invalid MATLAB MCOS string payload".into());
+    let (header, bytes) = bytes.split_at_checked(32).ok_or_else(invalid)?;
+    let &[version, rank, rows, columns] = header.as_chunks::<8>().0 else {
+        return Err(invalid());
+    };
+    let [version, rank, rows, columns] = [version, rank, rows, columns].map(u64::from_le_bytes);
+    if version != 1 || rank != 2 || columns != 1 {
+        return Err(invalid());
+    }
+    let count = usize::try_from(rows).map_err(|_| invalid())?;
+    let length_table = count.checked_mul(8).ok_or_else(invalid)?;
+    let (lengths, mut text) = bytes.split_at_checked(length_table).ok_or_else(invalid)?;
+    let mut strings = Vec::with_capacity(count);
+    for &length in lengths.as_chunks::<8>().0 {
+        let length = usize::try_from(u64::from_le_bytes(length)).map_err(|_| invalid())?;
+        let size = length.checked_mul(2).ok_or_else(invalid)?;
+        let (value, tail) = text.split_at_checked(size).ok_or_else(invalid)?;
+        let units: Vec<_> = value
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        strings.push(String::from_utf16(&units).map_err(|_| invalid())?);
+        text = tail;
+    }
+    if text.len() >= 8 || text.iter().any(|&byte| byte != 0) {
+        return Err(invalid());
+    }
+    Ok(strings)
+}
+
+#[cfg(test)]
+mod mcos_string_tests {
+    use super::decode_mcos_string_data;
+
+    #[test]
+    fn decodes_utf16_strings_with_u64_lengths_and_padding() {
+        let mut payload: Vec<u8> = [1u64, 2, 3, 1, 1, 0, 2]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        payload.extend(
+            [0x00e9u16, 0xd83c, 0xdf45]
+                .into_iter()
+                .flat_map(u16::to_le_bytes),
+        );
+        payload.extend([0, 0]);
+        assert_eq!(decode_mcos_string_data(&payload).unwrap(), ["é", "", "🍅"]);
+        payload.truncate(payload.len() - 3);
+        assert!(decode_mcos_string_data(&payload).is_err());
     }
 }
