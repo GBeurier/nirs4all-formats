@@ -29,7 +29,11 @@ column is the axis. The reader recognises the axis from any of:
   JASCO-style `XUNITS` / `YUNITS` followed by `XYDATA`.
 
 The delimiter (comma, semicolon, tab or whitespace) is auto-detected and the
-native axis order (ascending or descending) is preserved. Quoted fields can
+native axis order (ascending or descending) is preserved. An explicit axis
+heading with a unit such as `Wavelength_nm` takes precedence over numeric
+signal labels. With a bare corner label such as `Wavelength`, text sample
+IDs select a matrix. Two ordered numeric axes are ambiguous. Supply an axis
+unit or rename the first heading to `sample_id` for a matrix. Quoted fields can
 contain delimiters and doubled double quotes on one physical line.
 
 ## What nirs4all-formats extracts
@@ -44,8 +48,8 @@ contain delimiters and doubled double quotes on one physical line.
 - **Gaps** — a valid axis point is kept when a signal cell is empty,
   non-numeric or missing at the end of the row. The value becomes `NaN`
   and the record carries `missing_spectral_values`. A whitespace table
-  needs an explicit placeholder such as `NA` for an interior gap, and its
-  first row must have one field per heading. Extra non-empty fields are
+  needs one field per heading on every data row. Use a placeholder such
+  as `NA` for each gap, even at the end. Extra non-empty fields are
   refused. Trailing delimiters are ignored. An invalid axis cell ends the
   numeric block, with a warning if further numeric rows follow.
 - **Metadata** — vendor key/value lines are preserved under `metadata.vendor`.

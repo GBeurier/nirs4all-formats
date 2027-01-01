@@ -305,6 +305,13 @@ fn axis_for_indices(indices: &[(usize, f64)]) -> Vec<f64> {
     indices.iter().map(|(_, wavelength)| *wavelength).collect()
 }
 
+fn metadata_value(key: &str, value: &str) -> Value {
+    if key == "id" || key.ends_with("_id") {
+        return json!(value);
+    }
+    parse_number(value).map_or_else(|| json!(value), Value::from)
+}
+
 fn preamble_metadata(lines: &[&str], delimiter: Option<char>) -> Result<BTreeMap<String, Value>> {
     let mut metadata = BTreeMap::new();
     for line in lines {
@@ -323,11 +330,8 @@ fn preamble_metadata(lines: &[&str], delimiter: Option<char>) -> Result<BTreeMap
         else {
             continue;
         };
-        if let Some(number) = parse_number(value) {
-            metadata.insert(key, json!(number));
-        } else {
-            metadata.insert(key, json!(value));
-        }
+        let value = metadata_value(&key, value);
+        metadata.insert(key, value);
     }
     Ok(metadata)
 }
@@ -363,11 +367,8 @@ fn row_metadata_and_targets(
             }
             continue;
         }
-        if let Some(number) = parse_number(value) {
-            metadata.insert(key, json!(number));
-        } else {
-            metadata.insert(key, json!(value));
-        }
+        let value = metadata_value(&key, value);
+        metadata.insert(key, value);
     }
     (metadata, targets)
 }

@@ -34,6 +34,16 @@ const ANDI_MS_MARKERS: &[&str] = &[
     "point_count",
 ];
 const ANDI_MS_MIN_MARKERS: usize = 4;
+const PACKING_ATTRIBUTES: &[&str] = &[
+    "_FillValue",
+    "missing_value",
+    "valid_range",
+    "valid_min",
+    "valid_max",
+    "scale_factor",
+    "add_offset",
+    "_Unsigned",
+];
 const MICROTOPS_METADATA_FLOATS: &[&str] = &[
     "lat",
     "lon",
@@ -289,7 +299,7 @@ fn read_netcdf4_hdf5_records(
             andi_markers.join(", ")
         )));
     }
-    let hdf5_microtops_channels = discover_microtops_hdf5_aot_channels(&hdf5_file, bytes);
+    let hdf5_microtops_channels = raw_microtops_hdf5_channels(&hdf5_file, bytes);
     let mut microtops_hdf5_error = None;
     if !hdf5_microtops_channels.is_empty() {
         match read_microtops_man_hdf5_records(
@@ -323,6 +333,7 @@ fn read_netcdf4_hdf5_records(
     if !netcdf_microtops_channels.is_empty() {
         match read_microtops_man_netcdf4_records(
             &file,
+            &hdf5_file,
             &netcdf_microtops_channels,
             source.clone(),
             reader,
@@ -428,6 +439,7 @@ fn read_microtops_man_hdf5_records(
 
 fn read_microtops_man_netcdf4_records(
     file: &NcFile,
+    hdf5_file: &Hdf5File,
     channels: &[MicrotopsAotChannel],
     source: SourceFile,
     reader: &str,
@@ -466,10 +478,14 @@ fn read_microtops_man_netcdf4_records(
         sample_count,
         "Microtops NetCDF",
     )?;
-    let global_attributes =
-        netcdf_attribute_map(file.global_attributes().map_err(|error| {
+    // Retain HDF5 provenance attributes such as _NCProperties, which the
+    // NetCDF variable adapter filters from its public metadata.
+    let global_attributes = match hdf5_global_attributes(hdf5_file) {
+        Ok(attributes) => attributes,
+        Err(_) => netcdf_attribute_map(file.global_attributes().map_err(|error| {
             Error::InvalidRecord(format!("NetCDF4/HDF5 attribute error: {error}"))
-        })?);
+        })?),
+    };
     let time_units = file
         .variable("time")
         .ok()
@@ -607,23 +623,45 @@ fn build_microtops_records(input: MicrotopsBuildInput<'_>) -> Result<Vec<Spectra
     Ok(records)
 }
 
-fn discover_microtops_hdf5_aot_channels(file: &Hdf5File, bytes: &[u8]) -> Vec<MicrotopsAotChannel> {
-    let Ok(root) = file.root_group() else {
-        return discover_microtops_hdf5_aot_channels_from_bytes(bytes);
+fn raw_microtops_hdf5_channels(file: &Hdf5File, bytes: &[u8]) -> Vec<MicrotopsAotChannel> {
+    let packed = |dataset: &Dataset| {
+        PACKING_ATTRIBUTES
+            .iter()
+            .any(|key| dataset.attribute(key).is_ok())
     };
-    let channels = match root.datasets() {
-        Ok(datasets) => sorted_microtops_channels(
+    if let Ok(datasets) = file.root_group().and_then(|root| root.datasets()) {
+        let channels = sorted_microtops_channels(
             datasets
                 .iter()
                 .filter_map(|dataset| parse_microtops_aot_channel_name(dataset.name())),
-        ),
-        Err(_) => Vec::new(),
-    };
-    if channels.is_empty() {
-        discover_microtops_hdf5_aot_channels_from_bytes(bytes)
-    } else {
-        channels
+        );
+        if !channels.is_empty() {
+            return if datasets.iter().any(packed) {
+                Vec::new()
+            } else {
+                channels
+            };
+        }
     }
+    // Listing the root can fail because of an unrelated dataset even when
+    // individual AOT and uncertainty variables still expose their attributes.
+    let channels = discover_microtops_hdf5_aot_channels_from_bytes(bytes);
+    if channels.is_empty()
+        || MICROTOPS_METADATA_FLOATS
+            .iter()
+            .chain(MICROTOPS_METADATA_INTS)
+            .any(|name| hdf5_dataset(file, name).as_ref().is_ok_and(packed))
+    {
+        return Vec::new();
+    }
+    for channel in &channels {
+        for name in [&channel.name, &format!("{}_std", channel.name)] {
+            if hdf5_dataset(file, name).as_ref().is_ok_and(packed) {
+                return Vec::new();
+            }
+        }
+    }
+    channels
 }
 
 fn discover_microtops_hdf5_aot_channels_from_bytes(bytes: &[u8]) -> Vec<MicrotopsAotChannel> {
@@ -985,6 +1023,12 @@ fn layout_dataset_messages(
     let mut contiguous = None;
     for message in &header.messages {
         match message {
+            HdfMessage::Attribute(attr) if PACKING_ATTRIBUTES.contains(&attr.name.as_str()) => {
+                return Err(Error::InvalidRecord(format!(
+                    "NetCDF4/HDF5 raw layout cannot decode {} on {name}",
+                    attr.name
+                )));
+            }
             HdfMessage::Dataspace(d) => dataspace = Some(d.clone()),
             HdfMessage::Datatype(d) => datatype = Some(d.datatype.clone()),
             HdfMessage::DataLayout(l) => match &l.layout {
@@ -1741,26 +1785,30 @@ fn read_arm_mfrsr_records(
     name: &Path,
     sidecars: &Arc<dyn SidecarResolver>,
 ) -> Result<Vec<SpectralRecord>> {
-    let sample_count = arm_mfrsr_sample_count(file)?;
+    let time = netcdf_1d_variable(file, "time")?;
+    let time_dimension = &time.dimensions()[0];
+    let sample_count = usize::try_from(time_dimension.size)
+        .map_err(|_| Error::InvalidRecord("ARM MFRSR time dimension is too large".to_string()))?;
     let axis_values = arm_mfrsr_axis_values(file)?;
     let filter_fwhm = arm_mfrsr_filter_fwhm(file);
     let qc_sidecar = load_arm_mfrsr_qc_sidecar(name, sidecars)?;
-    let time = file
-        .variable("time")
-        .map_err(|error| Error::InvalidRecord(format!("ARM MFRSR time variable error: {error}")))?;
     let time_units = attr_string(time, "units");
     let epoch = time_units.as_deref().and_then(parse_time_units_epoch);
     let invalid_time_units = time.attribute("units").is_some() && epoch.is_none();
-    let metadata_floats =
-        read_optional_netcdf_series(file, ARM_MFRSR_METADATA_FLOATS, read_netcdf_1d_f64)?
-            .into_iter()
-            .filter(|(_, values)| values.len() == sample_count)
-            .collect::<Vec<_>>();
+    let metadata_floats = ARM_MFRSR_METADATA_FLOATS
+        .iter()
+        .filter_map(|name| file.variable(name).ok())
+        .filter(|variable| variable.dimensions() == time.dimensions())
+        .map(|variable| {
+            let values = read_arm_mfrsr_series(file, variable, time_dimension, ValidRange::Mask)?;
+            Ok((variable.name().to_owned(), values))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let global_attributes = filtered_netcdf_global_attributes(file, ARM_MFRSR_GLOBAL_ATTRIBUTES);
     let signal_groups = ARM_MFRSR_SIGNALS
         .iter()
         .map(|(prefix, name, signal_type, unit)| {
-            let qc_values = read_arm_mfrsr_qc_matrix(file, prefix, sample_count)?;
+            let qc_values = read_arm_mfrsr_qc_matrix(file, prefix, time_dimension)?;
             let range = if qc_values.is_some() {
                 ValidRange::ReportedByArmQc
             } else {
@@ -1771,7 +1819,7 @@ fn read_arm_mfrsr_records(
                 prefix: (*prefix).to_string(),
                 signal_type: signal_type.clone(),
                 unit: (*unit).to_string(),
-                values: read_arm_mfrsr_filter_matrix(file, prefix, sample_count, range)?,
+                values: read_arm_mfrsr_filter_matrix(file, prefix, time_dimension, range)?,
                 qc_values,
             })
         })
@@ -2195,22 +2243,6 @@ fn normalize_qc_token(value: &str) -> String {
         .collect()
 }
 
-fn arm_mfrsr_sample_count(file: &NcFile) -> Result<usize> {
-    let variable = file
-        .variable("time")
-        .map_err(|error| Error::InvalidRecord(format!("ARM MFRSR time variable error: {error}")))?;
-    if variable.ndim() != 1 {
-        return Err(Error::InvalidRecord(
-            "ARM MFRSR time variable is not 1-D".to_string(),
-        ));
-    }
-    let element_count = variable.num_elements().map_err(|error| {
-        Error::InvalidRecord(format!("ARM MFRSR time dimension error: {error}"))
-    })?;
-    usize::try_from(element_count)
-        .map_err(|_| Error::InvalidRecord("ARM MFRSR time dimension is too large".to_string()))
-}
-
 fn arm_mfrsr_axis_values(file: &NcFile) -> Result<Vec<f64>> {
     let mut values = Vec::with_capacity(ARM_MFRSR_FILTER_COUNT);
     for filter in 1..=ARM_MFRSR_FILTER_COUNT {
@@ -2238,23 +2270,44 @@ fn arm_mfrsr_filter_fwhm(file: &NcFile) -> Vec<f64> {
         .collect()
 }
 
+fn read_arm_mfrsr_series(
+    file: &NcFile,
+    variable: &NcVariable,
+    time_dimension: &NcDimension,
+    range: ValidRange,
+) -> Result<Vec<f64>> {
+    if variable.dimensions() != std::slice::from_ref(time_dimension) {
+        return Err(Error::InvalidRecord(format!(
+            "ARM MFRSR variable {} must use the time dimension",
+            variable.name()
+        )));
+    }
+    let values = read_f64_vec(file, variable, range)?;
+    if values.len() as u64 != time_dimension.size {
+        return Err(Error::InvalidRecord(format!(
+            "ARM MFRSR variable {} length does not match time",
+            variable.name()
+        )));
+    }
+    Ok(values)
+}
+
 fn read_arm_mfrsr_filter_matrix(
     file: &NcFile,
     prefix: &str,
-    sample_count: usize,
+    time_dimension: &NcDimension,
     range: ValidRange,
 ) -> Result<Vec<Vec<f64>>> {
     let mut channels = Vec::with_capacity(ARM_MFRSR_FILTER_COUNT);
     for filter in 1..=ARM_MFRSR_FILTER_COUNT {
         let variable_name = format!("{prefix}_filter{filter}");
         let variable = netcdf_1d_variable(file, &variable_name)?;
-        let values = read_f64_vec(file, variable, range)?;
-        if values.len() != sample_count {
-            return Err(Error::InvalidRecord(format!(
-                "ARM MFRSR variable {variable_name} length does not match time"
-            )));
-        }
-        channels.push(values);
+        channels.push(read_arm_mfrsr_series(
+            file,
+            variable,
+            time_dimension,
+            range,
+        )?);
     }
     Ok(channels)
 }
@@ -2262,20 +2315,15 @@ fn read_arm_mfrsr_filter_matrix(
 fn read_arm_mfrsr_qc_matrix(
     file: &NcFile,
     prefix: &str,
-    sample_count: usize,
+    time_dimension: &NcDimension,
 ) -> Result<Option<ArmMfrsrQcMatrix>> {
     let mut channels = Vec::with_capacity(ARM_MFRSR_FILTER_COUNT);
     for filter in 1..=ARM_MFRSR_FILTER_COUNT {
         let name = format!("qc_{prefix}_filter{filter}");
-        if file.variable(&name).is_err() {
+        let Ok(variable) = file.variable(&name) else {
             return Ok(None);
-        }
-        let values = read_netcdf_1d_f64(file, &name)?;
-        if values.len() != sample_count {
-            return Err(Error::InvalidRecord(format!(
-                "ARM MFRSR variable {name} length does not match time"
-            )));
-        }
+        };
+        let values = read_arm_mfrsr_series(file, variable, time_dimension, ValidRange::Mask)?;
         channels.push(
             values
                 .into_iter()
@@ -2491,12 +2539,93 @@ enum ValidRange {
     ReportedByArmQc,
 }
 
+/// For signed storage of up to 32 bits the entire unsigned domain is exact
+/// in f64. Convert the mask attributes into that same domain before the
+/// NetCDF helpers interpret the range or select the first missing code.
+fn unsigned_packing(variable: &NcVariable) -> Result<Option<(NcVariable, f64)>> {
+    let Some(flag) = variable.attribute("_Unsigned") else {
+        return Ok(None);
+    };
+    let name = variable.name();
+    let invalid = || Error::InvalidRecord(format!("NetCDF variable {name} has invalid _Unsigned"));
+    let flag = match &flag.value {
+        NcAttrValue::Chars(text) => text,
+        NcAttrValue::Strings(strings) if strings.len() == 1 => &strings[0],
+        _ => return Err(invalid()),
+    }
+    .trim();
+    if flag.eq_ignore_ascii_case("false") {
+        return Ok(None);
+    }
+    if !flag.eq_ignore_ascii_case("true") {
+        return Err(invalid());
+    }
+    let bits = match variable.dtype() {
+        NcType::Byte => 8,
+        NcType::Short => 16,
+        NcType::Int => 32,
+        _ => {
+            return Err(Error::InvalidRecord(format!(
+                "NetCDF _Unsigned=true requires signed 8-, 16- or 32-bit storage on {name}"
+            )));
+        }
+    };
+    let modulus = (1_u64 << bits) as f64;
+    if variable.attribute("valid_range").is_some()
+        && (variable.attribute("valid_min").is_some() || variable.attribute("valid_max").is_some())
+    {
+        return Err(Error::InvalidRecord(format!(
+            "NetCDF variable {name} has conflicting _Unsigned validity bounds"
+        )));
+    }
+    let mut normalized = variable.clone();
+    for attribute in &mut normalized.attributes {
+        let key = attribute.name.as_str();
+        if !matches!(
+            key,
+            "_FillValue" | "missing_value" | "valid_range" | "valid_min" | "valid_max"
+        ) {
+            continue;
+        }
+        let invalid_code = || {
+            Error::InvalidRecord(format!(
+                "NetCDF variable {name} has invalid {key} for _Unsigned storage"
+            ))
+        };
+        let mut values = attribute.value.as_f64_vec().ok_or_else(invalid_code)?;
+        for value in &mut values {
+            if value.fract() != 0.0 || *value < -modulus / 2.0 || *value >= modulus {
+                return Err(invalid_code());
+            }
+            // Canonicalize signed zero too, since the mask compares bits.
+            *value = if *value < 0.0 {
+                *value + modulus
+            } else {
+                value.abs()
+            };
+        }
+        attribute.value = NcAttrValue::Doubles(values);
+    }
+    Ok(Some((normalized, modulus)))
+}
+
 /// Decode CF attributes in the stored domain. The vendor's convenience read
 /// casts wide integers before masking and uses only the first missing code.
 fn read_f64_vec(file: &NcFile, variable: &NcVariable, range: ValidRange) -> Result<Vec<f64>> {
+    let unsigned = unsigned_packing(variable)?;
+    let variable = unsigned
+        .as_ref()
+        .map_or(variable, |(normalized, _)| normalized);
     let name = variable.name();
     let read_error = |error| Error::InvalidRecord(format!("NetCDF read error for {name}: {error}"));
     let mut mask = MaskParams::from_variable(variable);
+    if unsigned.is_some() && mask.as_ref().is_some_and(|params| {
+        matches!((params.valid_min, params.valid_max), (Some(min), Some(max)) if min > max)
+    }) {
+        return Err(Error::InvalidRecord(format!(
+            "NetCDF variable {name} has reversed _Unsigned validity bounds"
+        )));
+    }
     // MFRSR b1 records out-of-range observations with companion QC bits.
     // Preserve those measurements, while still masking explicit missing codes.
     if let (ValidRange::ReportedByArmQc, Some(params)) = (range, &mut mask) {
@@ -2506,18 +2635,13 @@ fn read_f64_vec(file: &NcFile, variable: &NcVariable, range: ValidRange) -> Resu
     let unpack = UnpackParams::from_variable(variable);
     let mut extra_missing = Vec::new();
     let mut wide_missing = Vec::new();
-    for key in [
-        "_FillValue",
-        "missing_value",
-        "valid_range",
-        "valid_min",
-        "valid_max",
-        "scale_factor",
-        "add_offset",
-    ] {
+    for &key in PACKING_ATTRIBUTES {
         let Some(attribute) = variable.attribute(key) else {
             continue;
         };
+        if key == "_Unsigned" {
+            continue;
+        }
         let invalid = || Error::InvalidRecord(format!("NetCDF variable {name} has invalid {key}"));
         let values = attribute.value.as_f64_vec().ok_or_else(invalid)?;
         match key {
@@ -2585,6 +2709,9 @@ fn read_f64_vec(file: &NcFile, variable: &NcVariable, range: ValidRange) -> Resu
         NcType::UInt64 => read_wide!(u64),
         _ => file.read_variable_as_f64(name).map_err(read_error)?,
     };
+    if let Some((_, modulus)) = unsigned {
+        array.mapv_inplace(|value| if value < 0.0 { value + modulus } else { value });
+    }
     if let Some(mask) = mask {
         mask.apply(&mut array);
     }

@@ -330,3 +330,41 @@ def test_default_signal_accepts_a_type_that_is_not_in_the_list(kind: str) -> Non
 def test_default_signal_needs_a_signal() -> None:
     with pytest.raises(ValueError, match="no signals"):
         SpectralRecordSet(records=()).default_signal()
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_non_spectral_features_preserve_the_spectral_coordinate(backend: str) -> None:
+    pytest.importorskip(backend)
+    rs = SpectralRecordSet.from_dicts([_record_2d()])
+    frame = getattr(rs, f"to_{backend}")(feature_dim="y")
+    assert frame["coord_x"].to_list() == [900.0, 1000.0, 1100.0]
+
+
+@pytest.mark.parametrize("difference", ["row_counts", "coordinates", "units", "aligned"])
+def test_multisource_projection_checks_each_records_sample_axes(difference: str) -> None:
+    pytest.importorskip("nirs4all", minversion="1.11.0")
+    payload = []
+    for i in range(2):
+        record = _record_2d()
+        record["metadata"]["sample_id"] = f"s{i}"
+        record["targets"]["dose"] = 10 + i
+        record["signals"]["other"] = _record_2d()["signals"]["intensity"]
+        for j, signal in enumerate(record["signals"].values()):
+            signal["signal_type"] = "absorbance"
+            if difference == "row_counts" and i != j:
+                signal["shape"][0] = 1
+                signal["coords"]["y"]["values"] = [10.0]
+                signal["values"] = signal["values"][:3]
+        other = record["signals"]["other"]
+        other["axis"]["values"] = [901., 1001., 1101.]
+        if difference == "coordinates":
+            other["coords"]["y"]["values"] = [10., 21.]
+        if difference == "units":
+            other["coords"]["y"]["unit"] = "ms"
+        payload.append(record)
+    rs = SpectralRecordSet.from_dicts(payload)
+    if difference == "aligned":
+        assert rs.to_spectrodataset().y().shape[0] == 4
+    else:
+        with pytest.raises(ValueError, match="different sample axes at record index 0"):
+            rs.to_spectrodataset()

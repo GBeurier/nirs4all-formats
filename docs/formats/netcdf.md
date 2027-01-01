@@ -46,10 +46,27 @@ measurements and targets that cannot be represented exactly as `f64`.
 A declared integer missing code is matched before that conversion. A missing
 code stored as a double also matches its rounded value in a float variable.
 
-ARM MFRSR b1 signals with a complete companion QC matrix preserve
-measurements outside the declared validity range. The reader retains the
-per-filter QC bits and flags records with nonzero QC. Explicit missing codes
-still become NaN.
+For signed 8-, 16- and 32-bit integers, `_Unsigned="true"` reinterprets the
+stored bits as unsigned before masking and scaling. For example, a stored
+short of `-25536` represents `40000` and becomes `4.0` with
+`scale_factor=0.0001`. Fill codes, missing codes and validity bounds accept
+either signed bit patterns or their unsigned integer values. The reader
+refuses fractional or out-of-width codes, reversed bounds, and a
+`valid_range` combined with `valid_min` or `valid_max`. The flag must be
+a single `true` or `false` string, ignoring case. A false flag leaves the
+storage type unchanged. True on other types, including 64-bit integers,
+is unsupported. Native unsigned variables need no flag.
+
+Microtops MAN `aot_*` measurements and their `*_std` uncertainty channels
+use the same masking and scaling rules, including for double-precision
+HDF5 storage. Each channel uses its own attributes.
+
+ARM MFRSR b1 filter measurements and their QC vectors must use the
+dimension of the `time` variable. The reader rejects vectors on an
+unrelated dimension even if their lengths match. A complete companion QC
+matrix preserves measurements outside the declared validity range. The
+reader retains per-filter QC bits and flags records with nonzero QC.
+Explicit missing codes still become NaN.
 
 ## Sample variables
 

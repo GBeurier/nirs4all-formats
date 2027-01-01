@@ -321,10 +321,7 @@ class SpectralRecordSet:
                 if sample_shape:
                     multi = np.unravel_index(sample_index, sample_shape)
                     for dim, position in zip(sample_dims, multi):
-                        coord = array.coords.get(dim)
-                        coord_values[f"coord_{dim}"] = (
-                            float(coord.values[position]) if coord is not None else int(position)
-                        )
+                        coord_values[f"coord_{dim}"] = float(array.coordinate(dim).values[position])
                 sample_meta.append(self._base_meta(record, index, coord_values))
         return np.asarray(rows, dtype=float), feature_axis.values, feature_axis.unit, sample_meta
 
@@ -506,6 +503,29 @@ class SpectralRecordSet:
         y = torch.as_tensor(np.asarray(bunch.target, dtype=float), dtype=torch.float32)
         return torch.utils.data.TensorDataset(x, y)
 
+    def _check_sample_alignment(self, signals: Sequence[str]) -> None:
+        """Check the ordered row axes before flattening each source independently."""
+        def sample_axes(array: SpectralArray | None) -> list[tuple[str, SpectralAxis]]:
+            # A missing signal contributes one placeholder row, as does a 1-D signal.
+            if array is None:
+                return []
+            return [(d, array.coordinate(d)) for d in array.dims if d != "x"]
+
+        for index, record in enumerate(self.records):
+            reference = sample_axes(record.signals.get(signals[0]))
+            for name in signals[1:]:
+                axes = sample_axes(record.signals.get(name))
+                if len(axes) == len(reference) and all(
+                    dim == other_dim and axis.unit == other.unit and axis.kind == other.kind
+                    and np.array_equal(axis.values, other.values)
+                    for (dim, axis), (other_dim, other) in zip(reference, axes)
+                ):
+                    continue
+                raise ValueError(
+                    f"signals {signals[0]!r} and {name!r} have different sample axes "
+                    f"at record index {index}; align their sample coordinates before projection"
+                )
+
     def to_spectrodataset(
         self,
         *,
@@ -517,8 +537,8 @@ class SpectralRecordSet:
 
         Provenance and quality flags travel as reserved ``nirs4all_formats.*``
         metadata columns (including JSON blobs) so model reports can trace file
-        origin. Requires every selected signal to yield the same sample count
-        (the 1-sample-per-record case); mixed N-D geometries raise.
+        origin. Selected signals must share the same ordered sample axes in
+        each record. Their spectral axes may differ.
         """
 
         requirement = (
@@ -537,24 +557,18 @@ class SpectralRecordSet:
         chosen = list(signals) if signals is not None else self.signal_names()
         if not chosen:
             raise ValueError("record set has no signals to project")
+        if len(chosen) > 1:
+            self._check_sample_alignment(chosen)
 
         blocks: list[NDArray[np.float64]] = []
         columns: list[Any] = []
         units: list[str | None] = []
         signal_types: list[str] = []
         reference_meta: list[dict[str, Any]] | None = None
-        n_samples: int | None = None
         for sig in chosen:
             x, axis, unit, meta = self._project(sig, "x")
-            if n_samples is None:
-                n_samples = x.shape[0]
+            if reference_meta is None:
                 reference_meta = meta
-            elif x.shape[0] != n_samples:
-                raise ValueError(
-                    f"signal {sig!r} yields {x.shape[0]} samples but the first "
-                    f"source yields {n_samples}; multi-source SpectroDataset needs "
-                    "aligned sample counts"
-                )
             blocks.append(x)
             # Positions in a unit that nirs4all knows, else one name for each point.
             in_unit = unit in ("nm", "cm-1")

@@ -6,6 +6,7 @@ use nirs4all_formats_core::{
 };
 use serde_json::{json, Value};
 
+use crate::readers::spectral_table::{bare_axis_label, starts_with_explicit_axis};
 use crate::readers::util::{
     data_fields, detect_delimiter, normalize_key, parse_number, read_bytes, single_signal_record,
     split_fields, text_lossy_from_bytes, SingleSignalSpec,
@@ -25,11 +26,13 @@ impl Reader for CsvLikeReader {
             return None;
         }
         let text = String::from_utf8_lossy(head);
+        // Numeric sample names after an explicit axis are signal labels.
+        if starts_with_explicit_axis(&text) {
+            return None;
+        }
         let first = text.lines().find(|line| !line.trim().is_empty())?;
         let delimiter = detect_delimiter(first).ok().flatten();
         let headers = split_fields(first, delimiter).unwrap_or_default();
-        // A multi-signal axis-first table can be just as wide as a matrix.
-        // Only a numeric header gives this reader precedence over that reader.
         let direct_header = delimiter.is_some()
             && headers.len() >= 3
             && headers.iter().any(|field| parse_number(field).is_some());
@@ -75,6 +78,19 @@ impl Reader for CsvLikeReader {
         let delimiter = detect_delimiter(header_line)?
             .ok_or_else(|| Error::InvalidRecord("no numeric spectral headers found".to_string()))?;
         let headers = split_fields(header_line, Some(delimiter))?;
+        let (axis_unit, axis_kind) = match headers
+            .first()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("wavenumber" | "wavenumbers") => ("cm-1", AxisKind::Wavenumber),
+            Some("frequency" | "frequencies" | "x-axis") => {
+                return Err(Error::InvalidRecord(
+                    "matrix corner does not declare a spectral unit".into(),
+                ))
+            }
+            _ => ("nm", AxisKind::Wavelength),
+        };
         let mut spectral_indices = Vec::new();
         let mut axis = Vec::new();
         let mut other_columns = Vec::new();
@@ -83,7 +99,11 @@ impl Reader for CsvLikeReader {
                 spectral_indices.push(index);
                 axis.push(value);
             } else {
-                other_columns.push((index, header, is_sample_id_header(header)));
+                other_columns.push((
+                    index,
+                    header,
+                    is_sample_id_header(header) || (index == 0 && bare_axis_label(header)),
+                ));
             }
         }
         if spectral_indices.is_empty() {
@@ -127,8 +147,8 @@ impl Reader for CsvLikeReader {
                 source.clone(),
                 SingleSignalSpec {
                     axis_values: axis.clone(),
-                    axis_unit: "nm".to_string(),
-                    axis_kind: AxisKind::Wavelength,
+                    axis_unit: axis_unit.to_string(),
+                    axis_kind: axis_kind.clone(),
                     values,
                     signal_name: "signal".to_string(),
                     signal_type: SignalType::Absorbance,

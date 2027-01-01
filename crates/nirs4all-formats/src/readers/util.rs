@@ -308,14 +308,32 @@ pub fn data_fields(
     row_index: usize,
 ) -> Result<Vec<String>> {
     let mut fields = split_fields(line, delimiter)?;
-    drop_extra_empty_fields(&mut fields, width);
+    check_data_fields(&mut fields, delimiter, width, row_index)?;
+    Ok(fields)
+}
+
+pub fn check_data_fields(
+    fields: &mut Vec<String>,
+    delimiter: Option<char>,
+    width: usize,
+    row_index: usize,
+) -> Result<()> {
+    // Whitespace collapses runs of separators. A short row gives no way
+    // to tell which measurement or identifier was omitted.
+    if delimiter.is_none() && fields.len() != width {
+        return Err(Error::InvalidRecord(format!(
+            "whitespace data row {row_index} has {} fields, expected {width}. Use NA for missing values",
+            fields.len()
+        )));
+    }
+    drop_extra_empty_fields(fields, width);
     if fields.len() > width {
         return Err(Error::InvalidRecord(format!(
             "data row {row_index} has {} fields, expected at most {width}",
             fields.len()
         )));
     }
-    Ok(fields)
+    Ok(())
 }
 
 pub fn normalize_key(key: &str) -> String {

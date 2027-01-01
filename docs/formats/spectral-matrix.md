@@ -53,7 +53,8 @@ Extra non-empty fields are refused. Trailing delimiters in data rows are ignored
   `NaN` in place with the `missing_spectral_values` quality flag. If a row
   has no numeric spectral value, the reader omits it, keeps the original
   `row_index` of later samples and warns on all retained records. Use an
-  explicit placeholder for a missing interior value in a whitespace table.
+  explicit placeholder such as `NA` for every missing field in a whitespace
+  table, including trailing gaps. A short row is ambiguous and is refused.
 
 ## Variants & support status
 

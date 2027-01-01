@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::readers::csv_like::flag_gaps;
 use crate::readers::util::{
-    data_fields, detect_delimiter, drop_extra_empty_fields, normalize_key, parse_number,
+    check_data_fields, detect_delimiter, drop_extra_empty_fields, normalize_key, parse_number,
     read_bytes, record_from_signals, safe_signal_name, signal_type_from_label, split_fields,
     text_lossy_from_bytes,
 };
@@ -27,14 +27,16 @@ impl Reader for SpectralTableReader {
             return None;
         }
         let text = String::from_utf8_lossy(head);
-        spectral_table_can_parse_text(&text, path).then(|| {
-            FormatProbe::new(
-                "row-spectral-table",
-                self.name(),
-                Confidence::Likely,
-                "row-oriented spectral table with first-column axis detected",
-            )
-        })
+        (starts_with_explicit_axis(&text) || spectral_table_can_parse_text(&text, path)).then(
+            || {
+                FormatProbe::new(
+                    "row-spectral-table",
+                    self.name(),
+                    Confidence::Likely,
+                    "row-oriented spectral table with first-column axis detected",
+                )
+            },
+        )
     }
 
     fn read_path(&self, path: &Path) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
@@ -47,17 +49,23 @@ impl Reader for SpectralTableReader {
         path: &Path,
         bytes: &[u8],
     ) -> Result<Vec<nirs4all_formats_core::SpectralRecord>> {
-        read_spectral_table_bytes(path, bytes, "row-spectral-table", self.name(), Vec::new())
+        // The probe can end inside a wide header. Resolve the corner label
+        // against the complete first data row before choosing an orientation.
+        let (text, source) = text_lossy_from_bytes(path, bytes);
+        if text_id_matrix(&text) {
+            return crate::readers::csv_like::CsvLikeReader.read_bytes(path, bytes);
+        }
+        read_spectral_table_text(&text, source, "row-spectral-table", self.name(), Vec::new())
     }
 }
 
 pub(crate) fn spectral_table_can_parse_text(text: &str, _path: &Path) -> bool {
     // A probe can end inside a quoted cell. Decoding still checks every line.
-    parse_spectral_table_text(text).is_ok()
+    parse_spectral_table_text(text, true).is_ok()
         || (!text.ends_with('\n')
             && text
                 .rsplit_once('\n')
-                .is_some_and(|(complete, _)| parse_spectral_table_text(complete).is_ok()))
+                .is_some_and(|(complete, _)| parse_spectral_table_text(complete, true).is_ok()))
 }
 
 pub(crate) fn read_spectral_table_bytes(
@@ -78,7 +86,7 @@ fn read_spectral_table_text(
     reader: &str,
     mut warnings: Vec<String>,
 ) -> Result<Vec<SpectralRecord>> {
-    let parsed = parse_spectral_table_text(text)?;
+    let parsed = parse_spectral_table_text(text, false)?;
     warnings.extend(parsed.warnings);
     let mut signals = BTreeMap::new();
     let mut dominant = SignalType::Unknown;
@@ -143,13 +151,26 @@ struct TableLayout {
     notes: Vec<String>,
 }
 
-fn parse_spectral_table_text(text: &str) -> Result<ParsedTable> {
+fn parse_spectral_table_text(text: &str, probe: bool) -> Result<ParsedTable> {
     let lines: Vec<&str> = text.lines().collect();
     let layout = find_layout(&lines)?;
     if layout.headers.len() < 2 {
         return Err(Error::InvalidRecord(
             "spectral table needs at least axis and one signal column".to_string(),
         ));
+    }
+
+    // A bare corner label between two ordered numeric axes does not say
+    // which direction contains the measurements. Keep the probe match so
+    // the matrix reader cannot silently take over after a preamble.
+    if !probe && layout.units.is_none() {
+        if let Some(labels) = corner_labels(&layout.headers) {
+            if labels.windows(2).all(|pair| pair[0] < pair[1])
+                || labels.windows(2).all(|pair| pair[0] > pair[1])
+            {
+                return Err(Error::InvalidRecord("ambiguous spectral orientation: specify the axis unit in the first header (e.g. Wavelength_nm) or use sample_id for a matrix".into()));
+            }
+        }
     }
 
     let expected_columns = layout.headers.len();
@@ -170,7 +191,6 @@ fn parse_spectral_table_text(text: &str) -> Result<ParsedTable> {
             continue;
         }
         let mut fields = split_fields(line, layout.delimiter)?;
-        drop_extra_empty_fields(&mut fields, expected_columns);
         let Some(x) = fields
             .first()
             .and_then(|field| parse_number(field))
@@ -189,13 +209,12 @@ fn parse_spectral_table_text(text: &str) -> Result<ParsedTable> {
             ));
             break;
         }
-        if fields.len() > expected_columns {
-            return Err(Error::InvalidRecord(format!(
-                "spectral table line {} has {} fields, expected at most {expected_columns}",
-                index + 1,
-                fields.len()
-            )));
-        }
+        check_data_fields(
+            &mut fields,
+            layout.delimiter,
+            expected_columns,
+            index - layout.data_start,
+        )?;
         axis.push(x);
         for (index, values) in columns.iter_mut().enumerate() {
             values.push(
@@ -484,10 +503,18 @@ fn is_header_fields(fields: &[String]) -> bool {
     if fields.len() < 2 {
         return false;
     }
-    if fields.iter().all(|field| parse_number(field).is_some()) {
-        return false;
+    let lower = fields[0].to_ascii_lowercase();
+    if explicit_axis_label(&lower) {
+        return true;
     }
-    axis_label_score(&fields[0]) > 0
+    (lower == "x"
+        || lower.starts_with("x_")
+        || lower.starts_with("x ")
+        || lower.contains("wavelength")
+        || lower.contains("wavenumber")
+        || lower.contains("frequency")
+        || lower.contains("hz")
+        || lower.contains("x-axis"))
         && fields
             .iter()
             .skip(1)
@@ -509,11 +536,12 @@ fn starts_with_axis(line: &str, delimiter: Option<char>) -> bool {
         .is_some_and(f64::is_finite)
 }
 
-/// Without a delimited heading, prose such as "3 replicates" or a heading with
-/// spaces in its labels must not be paired with narrower numeric rows.
+/// Skip prose such as "3 replicates". A short whitespace row still starts the
+/// block so the width check refuses it instead of silently losing the point.
 fn starts_numeric_block(line: &str, delimiter: Option<char>, width: usize) -> bool {
-    data_fields(line, delimiter, width, 0).is_ok_and(|fields| {
-        fields.len() == width
+    split_fields(line, delimiter).is_ok_and(|mut fields| {
+        drop_extra_empty_fields(&mut fields, width);
+        (delimiter.is_none() || fields.len() == width)
             && fields.iter().skip(1).all(|field| {
                 parse_number(field).is_some()
                     || !field.chars().any(char::is_alphanumeric)
@@ -736,24 +764,96 @@ fn word_contains(text: &str, needle: &str) -> bool {
         .any(|word| word == needle)
 }
 
-fn axis_label_score(label: &str) -> u8 {
-    let lower = label.to_ascii_lowercase();
-    if lower.contains("wavelength")
-        || lower.contains("wavenumber")
-        || lower.contains("frequency")
-        || lower.contains("hz")
+/// A wide heading can fill the probe. Only claim this shortcut when a
+/// numeric column could also attract the matrix reader. Textual preambles
+/// must pass the usual layout check before claiming a row table.
+pub(super) fn starts_with_explicit_axis(text: &str) -> bool {
+    let Some(first) = text.lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let heading = strip_comment_marker(trim_bom(first));
+    let Ok(Some(delimiter)) = detect_delimiter(heading) else {
+        return false;
+    };
+    let Some((label, rest)) = heading.split_once(delimiter) else {
+        return false;
+    };
+    explicit_axis_label(&label.trim().trim_matches('"').to_ascii_lowercase())
+        && rest
+            .split(delimiter)
+            .any(|name| parse_number(name.trim().trim_matches('"')).is_some())
+}
+
+/// Ignore annotations, targets and trailing separators. Only the numeric
+/// headings can describe a second spectral axis.
+fn corner_labels(headers: &[String]) -> Option<Vec<f64>> {
+    if !bare_axis_label(headers.first()?) {
+        return None;
+    }
+    let labels: Vec<_> = headers[1..]
+        .iter()
+        .filter_map(|name| parse_number(name))
+        .collect();
+    (labels.len() >= 2).then_some(labels)
+}
+
+fn text_id_matrix(text: &str) -> bool {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(header) = lines.next() else {
+        return false;
+    };
+    let Ok(Some(delimiter)) = detect_delimiter(header) else {
+        return false;
+    };
+    let Ok(names) = split_fields(trim_bom(header), Some(delimiter)) else {
+        return false;
+    };
+    if corner_labels(&names).is_none() {
+        return false;
+    }
+    // A reference or units row above numeric coordinates is not a sample.
+    lines.all(|line| {
+        let first = line
+            .split(delimiter)
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"');
+        !matches!(
+            first.to_ascii_lowercase().as_str(),
+            "" | "na" | "n/a" | "nan" | "null" | "none"
+        ) && parse_number(first).is_none()
+    })
+}
+
+pub(super) fn bare_axis_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "wavelength"
+            | "wavelengths"
+            | "wavenumber"
+            | "wavenumbers"
+            | "frequency"
+            | "frequencies"
+            | "x-axis"
+    )
+}
+
+fn explicit_axis_label(lower: &str) -> bool {
+    if let Some((_, suffix)) = lower.split_once(' ') {
+        if !suffix.starts_with(['[', '(']) && unit_score(suffix) == 0 {
+            return false;
+        }
+    }
+    let name = lower
+        .split([' ', '_', '[', '(', '/'])
+        .next()
+        .unwrap_or_default();
+    bare_axis_label(name)
+        || matches!(name, "hz" | "khz" | "mhz" | "ghz" | "thz")
         || lower.contains("cm-1")
         || lower.contains("cm^-1")
         || lower.contains("1/cm")
-        || lower.contains("x-axis")
-        || lower == "x"
-    {
-        2
-    } else if lower.starts_with("x_") || lower.starts_with("x ") {
-        1
-    } else {
-        0
-    }
 }
 
 fn unit_score(value: &str) -> u8 {

@@ -1,5 +1,172 @@
 //! Synthetic exports exercise reader selection as well as field alignment.
-use nirs4all_formats::{open_bytes, AxisKind};
+use nirs4all_formats::{open_bytes, open_path, probe_bytes, AxisKind};
+
+#[test]
+fn an_explicit_axis_precedes_numeric_signal_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("samples.csv");
+    for header in ["Wavelength,103,101,102", "Wavelength_nm,Reference,101,102"] {
+        let text = format!("{header}\n910,1,2,3\n900,4,5,6\n");
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(
+            probe_bytes(&path, text.as_bytes())[0].format,
+            "row-spectral-table"
+        );
+        for rows in [
+            open_bytes(&path, text.as_bytes()).unwrap(),
+            open_path(&path).unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].targets.is_empty());
+            assert_eq!(rows[0].signals.len(), 3);
+            let signal = &rows[0].signals["101"];
+            assert_eq!(signal.axis.kind, AxisKind::Wavelength);
+            assert_eq!(signal.axis.unit, "nm");
+            assert_eq!(signal.axis.values, [910., 900.]);
+            assert_eq!(signal.values, [2., 5.]);
+            assert_eq!(rows[0].signals["102"].values, [3., 6.]);
+        }
+    }
+    // A malformed row table must not be reinterpreted as a wavelength-header matrix.
+    assert!(open_bytes("x.csv", b"Wavelength,101,102\n350,1,2\n400,3,4,5\n").is_err());
+}
+
+#[test]
+fn numeric_signal_headers_can_extend_past_the_probe() {
+    let names = (1000..3000)
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let values = vec!["1"; 2000].join(",");
+    let text = format!("Wavelength_nm,{names}\n350,{values}\n400,{values}\n");
+    let rows = open_bytes("x.csv", text.as_bytes()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].signals.len(), 2000);
+    assert_eq!(rows[0].signals["2999"].axis.values, [350., 400.]);
+}
+
+#[test]
+fn numeric_corner_requires_direction_and_accepts_text_samples() {
+    for label in ["Wavelength", "Wavelengths", "Wavenumbers"] {
+        let input = format!("{label},350,351,352\n1,0.1,0.2,0.3\n2,0.4,0.5,0.6\n");
+        assert!(open_bytes("x.csv", input.as_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous spectral orientation"));
+    }
+    let input = b"Export\nWavelength,350,351,352,353,354,355,356,357,358,359\n1,1,2,3,4,5,6,7,8,9,10\n2,1,2,3,4,5,6,7,8,9,10\n";
+    assert!(open_bytes("x.csv", input)
+        .unwrap_err()
+        .to_string()
+        .contains("ambiguous spectral orientation"));
+    let rows = open_bytes(
+        "x.csv",
+        b"Wavelength,350,351,352\nS1,0.1,0.2,0.3\nS2,0.4,0.5,0.6\n",
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].metadata["sample_id"], "S1");
+    assert_eq!(rows[0].signals["signal"].axis.values, [350., 351., 352.]);
+    for input in [
+        "Wavelength,350,351,352,\n1,0.1,0.2,0.3,\n2,0.4,0.5,0.6,\n",
+        "Wavelength,101,102\nProtein,12.1,13.4\n900,0.1,0.2\n910,0.3,0.4\n",
+        "Wavelength,101,102\nnm,1,1\n900,0.1,0.2\n910,0.3,0.4\n",
+    ] {
+        assert!(open_bytes("x.csv", input.as_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous spectral orientation"));
+    }
+    let input = b"Wavelength,350,351,352,\nS1,0.1,0.2,0.3,\nS2,0.4,0.5,0.6,\n";
+    assert_eq!(open_bytes("x.csv", input).unwrap().len(), 2);
+    let input = b"Wavelength range,350-2500 nm\nid,350,351,352,353,354,355,356,357,358,359\nS1,1,2,3,4,5,6,7,8,9,10\n";
+    assert_eq!(
+        open_bytes("x.csv", input).unwrap()[0].provenance.format,
+        "spectral-matrix"
+    );
+    let rows = open_bytes("x.csv", b"Wavelength/nm,101,102\n900,1,2\n910,3,4\n").unwrap();
+    assert_eq!(rows[0].signals["101"].axis.values, [900., 910.]);
+}
+
+#[test]
+fn matrix_corners_preserve_targets_units_and_preambles() {
+    let header = "Wavelength,Protein,350,351,352";
+    let ambiguous = format!("{header}\n1,12.1,0.1,0.2,0.3\n2,13.4,0.4,0.5,0.6\n");
+    assert!(open_bytes("x.csv", ambiguous.as_bytes())
+        .unwrap_err()
+        .to_string()
+        .contains("ambiguous spectral orientation"));
+    let samples = format!("{header}\nS1,12.1,0.1,0.2,0.3\nS2,13.4,0.4,0.5,0.6\n");
+    let rows = open_bytes("x.csv", samples.as_bytes()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].targets["Protein"], 13.4);
+    let spectra = open_bytes(
+        "x.csv",
+        b"Wavenumber,4000,3996,3992\nS1,0.1,0.2,0.3\nS2,0.4,0.5,0.6\n",
+    )
+    .unwrap();
+    let axis = &spectra[0].signals["signal"].axis;
+    assert_eq!(axis.unit, "cm-1");
+    assert_eq!(axis.kind, AxisKind::Wavenumber);
+    assert!(open_bytes("x.csv", b"Frequency,1,2\nS1,3,4\nS2,5,6\n").is_err());
+    for line in ["Wavelength range (nm),350-2500", "Wavelength,350-2500 nm"] {
+        let input = format!(
+            "{line}\nid,350,351,352,353,354,355,356,357,358,359\nS1,1,2,3,4,5,6,7,8,9,10\n"
+        );
+        assert_eq!(
+            open_bytes("x.csv", input.as_bytes()).unwrap()[0]
+                .provenance
+                .format,
+            "spectral-matrix"
+        );
+    }
+}
+
+#[test]
+fn whitespace_gaps_require_explicit_placeholders() {
+    let matrix = "Export\nid 100 101 102 103 104 105 106 107 108 109\nS1 1 2 3 4 5 6 7 8 9 10\n";
+    for short in ["S2 1   3 4 5 6 7 8 9 10", "   1 2 3 4 5 6 7 8 9 10"] {
+        let text = format!("{matrix}{short}\n");
+        assert!(open_bytes("x.txt", text.as_bytes()).is_err());
+    }
+    let text = format!("{matrix}S2 1 NA 3 4 5 6 7 8 9 10\n");
+    let rows = open_bytes("x.txt", text.as_bytes()).unwrap();
+    assert_eq!(rows[1].metadata["sample_id"], "S2");
+    assert!(rows[1].signals["absorbance"].values[1].is_nan());
+    assert_eq!(rows[1].signals["absorbance"].values[2], 3.);
+
+    for body in ["350   2\n400 3 4\n450 5 6", "350 1 2\n400 3 4\n450   6"] {
+        let text = format!("Wavelength A B\n{body}\n");
+        assert!(open_bytes("x.txt", text.as_bytes()).is_err());
+    }
+    let text = b"Wavelength A B\n350 1 2\n400 3 4\n450 NA 6\n";
+    let rows = open_bytes("x.txt", text).unwrap();
+    assert!(rows[0].signals["a"].values[2].is_nan());
+    assert_eq!(rows[0].signals["b"].values, [2., 4., 6.]);
+}
+
+#[test]
+fn scio_developer_ids_keep_their_original_digits() {
+    let mut text = String::from(concat!(
+        "num_wavelengths,2\nwavelengths_start,740\ncollection_id,0002\n",
+        "id,sample_id,device_id,temperature,Protein,spectrum_740,spectrum_741,",
+        "wr_raw_740,wr_raw_741,sample_raw_740,sample_raw_741\n",
+    ));
+    let names = ["001", "1", "9007199254740992", "9007199254740993"];
+    for name in names {
+        text.push_str(&format!("{name},{name},0007,21.5,23,0.1,0.2,3,4,5,6\n"));
+    }
+    let rows = open_bytes("developer.csv", text.as_bytes()).unwrap();
+    assert_eq!(rows.len(), names.len());
+    for (row, name) in rows.iter().zip(names) {
+        assert_eq!(row.metadata["id"], name);
+        assert_eq!(row.metadata["sample_id"], name);
+        assert_eq!(row.metadata["device_id"], "0007");
+        assert_eq!(row.metadata["collection_id"], "0002");
+        assert_eq!(row.metadata["temperature"], 21.5);
+        assert_eq!(row.targets["protein"], 23.);
+    }
+}
 
 #[test]
 fn quoted_fields_do_not_displace_targets_or_bands() {

@@ -37,7 +37,8 @@ The axis is read from the numeric suffix of each band/channel column name.
 - **Targets** — `Protein` and `Fat` columns map to `targets`.
 - **Metadata** — preamble key/values and per-row scan/sample/device fields
   (including temperature and acquisition labels) are kept; `row_index` and a
-  layout marker are recorded.
+  layout marker are recorded. The developer export preserves identifier
+  fields as text so that `001` and `1` remain distinct.
 - **Provenance** — source file + SHA-256, reader name and version.
 
 ## Variants & support status

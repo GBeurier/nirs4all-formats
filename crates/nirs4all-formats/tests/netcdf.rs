@@ -1,12 +1,14 @@
-//! Synthetic CDF-5 files exercise the public reader without native libraries.
+//! Synthetic CDF-5 and HDF5 files exercise the public reader without native libraries.
 #![cfg(feature = "fmt-hdf5")]
 
 use std::sync::Arc;
 
 use nirs4all_formats::{open_bytes, open_with_sidecars, AxisKind, InMemorySidecars, SignalType};
 
+const BYTE: u32 = 1;
 const CHAR: u32 = 2;
 const SHORT: u32 = 3;
+const INT: u32 = 4;
 const FLOAT: u32 = 5;
 const DOUBLE: u32 = 6;
 const INT64: u32 = 10;
@@ -78,8 +80,9 @@ fn cdf5(dimensions: &[(&str, u64)], variables: Vec<Variable>) -> Vec<u8> {
             name(&mut bytes, key);
             bytes.extend(kind.to_be_bytes());
             let width = match kind {
-                CHAR => 1,
+                BYTE | CHAR => 1,
                 SHORT => 2,
+                INT => 4,
                 DOUBLE | INT64 | UINT64 => 8,
                 _ => unreachable!(),
             };
@@ -281,35 +284,166 @@ fn wide_codes_do_not_mask_adjacent_integers_or_round_measurements_and_targets() 
 }
 
 #[test]
-fn shared_arm_rules_respect_dates_midnight_and_invalid_time_units() {
-    let read = |units: &str| {
-        let mut vars = vec![Variable::shorts("time", &[0], &[0, 600]).attr("units", CHAR, units)];
-        for prefix in [
-            "hemisp_narrowband",
-            "diffuse_hemisp_narrowband",
-            "direct_normal_narrowband",
-            "direct_horizontal_narrowband",
-            "alltime_hemisp_narrowband",
-            "direct_diffuse_ratio",
-        ] {
-            for band in 1..=7 {
-                let below_minimum = prefix == "hemisp_narrowband" && band == 7;
-                let first = if below_minimum { -3 } else { 123 };
-                vars.push(
-                    Variable::shorts(&format!("{prefix}_filter{band}"), &[0], &[first, -9999])
-                        .attr("valid_min", SHORT, shorts(&[0]))
-                        .attr("_FillValue", SHORT, shorts(&[-9999])),
-                );
-                if prefix == "hemisp_narrowband" {
-                    let qc = if below_minimum { 2 } else { 0 };
-                    vars.push(Variable::shorts(
-                        &format!("qc_{prefix}_filter{band}"),
-                        &[0],
-                        &[qc, 1],
-                    ));
-                }
+fn unsigned_short_masks_and_checks_range_before_scaling() {
+    let bytes = cdf5(
+        &[("sample", 1), ("band", 7)],
+        vec![
+            Variable::shorts("wavelength", &[1], &[501, 502, 503, 504, 505, 506, 507]),
+            Variable::shorts("spectra", &[0, 1], &[-25536, 20, -4, -3, -2, -1, 0])
+                .attr("_Unsigned", CHAR, "true")
+                .attr("valid_range", SHORT, shorts(&[1, -2]))
+                .attr("_FillValue", SHORT, shorts(&[-2]))
+                .attr("missing_value", SHORT, shorts(&[-3, -4]))
+                .attr("scale_factor", DOUBLE, 0.0001_f64.to_be_bytes()),
+            Variable::shorts("target", &[0], &[-25536])
+                .attr("_Unsigned", CHAR, "TRUE")
+                .attr("valid_min", SHORT, shorts(&[-25536]))
+                .attr("valid_max", INT, 65535_i32.to_be_bytes())
+                .attr("add_offset", DOUBLE, (-2.0_f64).to_be_bytes()),
+        ],
+    );
+    let records = open_bytes("packed.nc", &bytes).unwrap();
+    let values = &records[0].signals["spectra"].values;
+    // The sample's first stored short represents unsigned 40000.
+    assert_eq!(values[..2], [4.0, 0.002]);
+    assert!(values[2..].iter().all(|value| value.is_nan()));
+    assert_eq!(records[0].quality_flags, ["missing_values"]);
+    assert_eq!(records[0].targets["target"], 39998.);
+}
+
+#[test]
+fn unsigned_byte_and_int_reinterpret_the_full_storage_width() {
+    let mut spectra = Variable::shorts("spectra", &[0, 1], &[])
+        .attr("_Unsigned", CHAR, "true")
+        .attr("_FillValue", BYTE, [255]);
+    spectra.kind = BYTE;
+    spectra.data = vec![128, 254, 255];
+    let mut axis = Variable::shorts("wavelength", &[1], &[])
+        .attr("_Unsigned", CHAR, "true")
+        .attr("valid_max", INT, (-1_i32).to_be_bytes());
+    axis.kind = INT;
+    axis.data = [1_i32, i32::MIN, -1]
+        .into_iter()
+        .flat_map(i32::to_be_bytes)
+        .collect();
+    let bytes = cdf5(&[("sample", 1), ("band", 3)], vec![axis, spectra]);
+    let records = open_bytes("unsigned.nc", &bytes).unwrap();
+    let signal = &records[0].signals["spectra"];
+    assert_eq!(signal.axis.values, [1., 2147483648., 4294967295.]);
+    assert_eq!(signal.values[..2], [128., 254.]);
+    assert!(signal.values[2].is_nan());
+}
+
+#[test]
+fn unsigned_flag_and_stored_bounds_must_be_unambiguous() {
+    let read = |spectra| {
+        let bytes = cdf5(
+            &[("sample", 1), ("band", 2)],
+            vec![Variable::shorts("wavelength", &[1], &[501, 502]), spectra],
+        );
+        open_bytes("packed.nc", &bytes)
+    };
+    let packed =
+        |flag: &str| Variable::shorts("spectra", &[0, 1], &[-1, 20]).attr("_Unsigned", CHAR, flag);
+    assert_eq!(
+        read(packed("false")).unwrap()[0].signals["spectra"].values,
+        [-1., 20.]
+    );
+    let mut wide = packed("true");
+    wide.kind = INT64;
+    wide.data = [(-1_i64).to_be_bytes(), 20_i64.to_be_bytes()].concat();
+    for invalid in [
+        wide,
+        packed("maybe"),
+        packed("true").attr("_FillValue", INT, 65536_i32.to_be_bytes()),
+        packed("true").attr("missing_value", DOUBLE, 0.5_f64.to_be_bytes()),
+        packed("true").attr("valid_range", SHORT, shorts(&[-1, 0])),
+        packed("true")
+            .attr("valid_range", SHORT, shorts(&[0, -1]))
+            .attr("valid_min", SHORT, shorts(&[1])),
+    ] {
+        let error = read(invalid).unwrap_err().to_string();
+        assert!(
+            error.contains("spectra") && error.contains("_Unsigned"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn microtops_double_channels_honor_stored_codes_and_scaling() {
+    let bytes = include_bytes!("fixtures/netcdf_microtops/packed.nc");
+    let records = open_bytes("microtops.nc", bytes).unwrap();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0].signals["aot"].axis.values, [440., 870.]);
+    assert_eq!(records[0].signals["aot"].values, [0.5, 0.5]);
+    assert_eq!(records[0].signals["aot_std"].values, [0.0625, 0.0625]);
+    assert!(records[0].quality_flags.is_empty());
+    for record in &records[1..] {
+        assert!(record.signals["aot"]
+            .values
+            .iter()
+            .all(|value| value.is_nan()));
+        assert_eq!(record.quality_flags, ["missing_values"]);
+    }
+    assert!(records[3].signals["aot_std"]
+        .values
+        .iter()
+        .all(|value| value.is_nan()));
+}
+
+fn arm_variables(units: &str) -> Vec<Variable> {
+    let mut vars = vec![Variable::shorts("time", &[0], &[0, 600]).attr("units", CHAR, units)];
+    for prefix in [
+        "hemisp_narrowband",
+        "diffuse_hemisp_narrowband",
+        "direct_normal_narrowband",
+        "direct_horizontal_narrowband",
+        "alltime_hemisp_narrowband",
+        "direct_diffuse_ratio",
+    ] {
+        for band in 1..=7 {
+            let below_minimum = prefix == "hemisp_narrowband" && band == 7;
+            let first = if below_minimum { -3 } else { 123 };
+            vars.push(
+                Variable::shorts(&format!("{prefix}_filter{band}"), &[0], &[first, -9999])
+                    .attr("valid_min", SHORT, shorts(&[0]))
+                    .attr("_FillValue", SHORT, shorts(&[-9999])),
+            );
+            if prefix == "hemisp_narrowband" {
+                let qc = if below_minimum { 2 } else { 0 };
+                vars.push(Variable::shorts(
+                    &format!("qc_{prefix}_filter{band}"),
+                    &[0],
+                    &[qc, 1],
+                ));
             }
         }
+    }
+    vars
+}
+
+#[test]
+fn arm_cannot_align_filter_or_qc_series_by_length_alone() {
+    for name in ["hemisp_narrowband_filter7", "qc_hemisp_narrowband_filter7"] {
+        let mut vars = arm_variables("seconds since 2021-03-29");
+        vars.iter_mut()
+            .find(|var| var.name == name)
+            .unwrap()
+            .dimensions = vec![1];
+        let bytes = cdf5(&[("time", 2), ("calibration", 2)], vars);
+        let error = open_bytes("arm.nc", &bytes).unwrap_err().to_string();
+        assert!(
+            error.contains(name) && error.contains("time dimension"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn shared_arm_rules_respect_dates_midnight_and_invalid_time_units() {
+    let read = |units: &str| {
+        let vars = arm_variables(units);
         let sidecars = InMemorySidecars::new().with(
             "arm.yaml",
             b"hemisp_narrowband_filter1:

@@ -6,6 +6,9 @@ versions packages, the C ABI and the record schema according to [VERSIONING](doc
 
 ## [0.8.0] - 2027-01-01
 
+- Interpret signed 8-, 16- and 32-bit NetCDF storage marked `_Unsigned` before masking and scaling. Apply packing to Microtops doubles and verify ARM time dimensions.
+- Respect explicit spectral axes even with numeric signal names. Preserve SCiO identifiers and require placeholders for gaps in whitespace tables.
+- Preserve spectral coordinates in Python tables and verify per-sample alignment before combining SDK sources.
 - Decode packed NetCDF values and missing codes before scaling. Check spectral dimensions, retain ARM QC measurements and separate ancillary sample variables from targets.
 - Preserve empty band positions and quoted fields in delimited spectra. Reject ambiguous shapes instead of shifting measurements.
 - Correct axis and signal labels in Excel, ENVI, SPC and HDF5. Report partial HDF5 group coverage and discover HDF5 user blocks during directory walks.
