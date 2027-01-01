@@ -34,7 +34,10 @@ in the first column with numeric band headings select a matrix. When both
 directions contain numbers, a unit such as `Wavelength_nm` identifies the
 first column as the axis. A bare heading such as `Wavelength` with ordered
 numeric band labels is ambiguous. Supply an axis unit or rename the first
-heading to `sample_id` for a wavelength matrix in nm. Quoted fields can
+heading to `sample_id` for a wavelength matrix in nm. Matrix corners such
+as `Wavelength (um)`, `Wavelength [μm]` and `Wavelength/µm` keep their
+micrometre coordinates. An unknown bracketed wavelength unit is refused.
+Quoted fields can
 contain delimiters and doubled double quotes on one physical line.
 
 ## What nirs4all-formats extracts

@@ -378,8 +378,8 @@ fn microtops_double_channels_honor_stored_codes_and_scaling() {
     assert_eq!(records[0].signals["aot"].axis.values, [440., 870.]);
     assert_eq!(records[0].signals["aot"].values, [0.5, 0.5]);
     assert_eq!(records[0].signals["aot_std"].values, [0.0625, 0.0625]);
-    assert_eq!(records[0].metadata["number_obs"], 5);
-    assert!(records[1].metadata["number_obs"].is_null());
+    assert_eq!(records[1].metadata["number_obs"], 5);
+    assert!(records[0].metadata["number_obs"].is_null());
     assert!(records[0].quality_flags.is_empty());
     for record in &records[1..] {
         assert!(record.signals["aot"]

@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 
 use crate::readers::csv_like::flag_gaps;
 use crate::readers::util::{
-    check_data_fields, detect_delimiter, drop_extra_empty_fields, normalize_key, parse_number,
-    read_bytes, record_from_signals, safe_signal_name, signal_type_from_label, split_fields,
-    text_lossy_from_bytes,
+    check_data_fields, detect_delimiter, drop_extra_empty_fields, label_has_micrometer_unit,
+    normalize_key, parse_number, read_bytes, record_from_signals, safe_signal_name,
+    signal_type_from_label, split_fields, text_lossy_from_bytes,
 };
 use crate::Reader;
 
@@ -630,20 +630,15 @@ fn infer_axis_unit(header: &str, unit_hint: Option<&str>, axis: &[f64]) -> Strin
     if combined.contains("cm-1")
         || combined.contains("cm^-1")
         || combined.contains("1/cm")
-        || combined.contains("wavenumber")
+        || (combined.contains("wavenumber") && (!axis.is_empty() || bare_axis_label(header)))
     {
         "cm-1".to_string()
     } else if combined.contains("nanometer")
-        || combined.contains("_nm")
+        || combined.contains("nanometre")
         || word_contains(&combined, "nm")
     {
         "nm".to_string()
-    } else if combined.contains("micrometer")
-        || combined.contains("micrometre")
-        || combined.contains("_um")
-        || combined.contains(" um")
-        || combined.contains('\u{00b5}')
-    {
+    } else if label_has_micrometer_unit(&combined) {
         "um".to_string()
     } else if combined.contains("thz") {
         "THz".to_string()
@@ -657,7 +652,7 @@ fn infer_axis_unit(header: &str, unit_hint: Option<&str>, axis: &[f64]) -> Strin
         "hz".to_string()
     } else if combined.contains(" ev") || combined.ends_with("ev") {
         "eV".to_string()
-    } else if header.to_ascii_lowercase().contains("wavelength") {
+    } else if !axis.is_empty() && header.to_ascii_lowercase().contains("wavelength") {
         infer_wavelength_unit_from_values(axis)
     } else {
         "index".to_string()
@@ -873,9 +868,7 @@ fn unit_score(value: &str) -> u8 {
     let lower = value.to_ascii_lowercase();
     if lower.contains("cm-1")
         || lower.contains("nm")
-        || lower.contains(" um")
-        || lower == "um"
-        || lower.contains('\u{00b5}')
+        || label_has_micrometer_unit(&lower)
         || lower.contains("ev")
         || lower.contains("hz")
     {
